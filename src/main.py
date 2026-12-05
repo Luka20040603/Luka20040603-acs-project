@@ -17,6 +17,7 @@ WINDOWED_SIZE = (1280, 720)
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
 MAIN_MENU_LAYERS_DIR = os.path.join(ASSETS_DIR, "Moving_MainMenu_BG", "MountainsLayers")
 MAIN_MENU_FONT = os.path.join(ASSETS_DIR, "Font", "BoldPixels.ttf")
+MAIN_MENU_MUSIC = os.path.join(ASSETS_DIR, "Music and sounds", "02 - Title Theme.mp3")
 
 # Native height of the parallax layer images; layers are scaled up from this.
 PARALLAX_SOURCE_HEIGHT = 240
@@ -243,6 +244,19 @@ class Game:
         self.scene = MAIN_MENU
         self.running = True
         self.apply_display_mode()
+        self.play_menu_music()
+
+    def play_menu_music(self):
+        """Loop the main menu music at the saved volume (skipped if there is no audio device)."""
+        if not pygame.mixer.get_init():
+            return
+        pygame.mixer.music.load(MAIN_MENU_MUSIC)
+        self.apply_music_volume()
+        pygame.mixer.music.play(loops=-1)
+
+    def apply_music_volume(self):
+        if pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(self.settings["music_volume"] / 100)
 
     def apply_display_mode(self):
         """Open the window in the current display mode and size everything to it."""
@@ -277,6 +291,7 @@ class Game:
             if volume != self.settings["music_volume"]:
                 self.settings["music_volume"] = volume
                 save_settings(self.settings)
+                self.apply_music_volume()
 
     def handle_event(self, event):
         if event.type == pygame.QUIT:
