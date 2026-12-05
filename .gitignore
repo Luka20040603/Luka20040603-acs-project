@@ -6,3 +6,6 @@ venv/
 .idea/
 .vscode/
 .claude/settings.local.json
+
+# Player settings saved by the game
+settings.json

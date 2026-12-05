@@ -41,6 +41,7 @@ _TBD_
 ```
 Bastion/
 ├── src/              # game source code
+├── assets/           # game assets (images, sounds, fonts)
 ├── docs/             # project instructions, screenshots, notes
 ├── requirements.txt  # pinned Python dependencies
 └── README.md
