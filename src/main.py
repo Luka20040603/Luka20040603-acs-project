@@ -9,6 +9,7 @@ import os
 
 import pygame
 
+from level import LEVELS, build_level_surface
 from settings import load_settings, save_settings
 
 FPS = 60
@@ -39,6 +40,9 @@ TEXT_OUTLINE_COLOR = (0, 0, 0)
 TEXT_OUTLINE_WIDTH = 4
 
 BUTTON_LABELS = ("Start", "Options", "Exit")
+PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
+# Level select screen: one button per level, then Back.
+LEVEL_SELECT_LABELS = tuple(level["name"] for level in LEVELS) + ("Back",)
 
 # Options screen rows: (settings key, label shown on screen).
 OPTION_ROWS = (
@@ -54,6 +58,13 @@ FPS_COUNTER_MARGIN = 10
 
 MAIN_MENU = "main_menu"
 OPTIONS = "options"
+LEVEL = "level"
+PAUSED = "paused"
+LEVEL_SELECT = "level_select"
+
+LEVEL_BACKGROUND_COLOR = (0, 0, 0)
+# Translucent black drawn over the level while the game is paused.
+PAUSE_OVERLAY_COLOR = (0, 0, 0, 150)
 
 
 def menu_slot_geometry(screen_rect, row_count):
@@ -65,15 +76,15 @@ def menu_slot_geometry(screen_rect, row_count):
     return top, slot_height, spacing
 
 
-def create_menu_buttons(screen_rect, font):
+def create_menu_buttons(screen_rect, font, labels=BUTTON_LABELS):
     """Return (label, rect) pairs for the menu buttons, centered horizontally.
 
     Each rect is the clickable area and matches the size of the rendered label.
     """
-    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(BUTTON_LABELS))
+    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(labels))
 
     buttons = []
-    for index, label in enumerate(BUTTON_LABELS):
+    for index, label in enumerate(labels):
         rect = pygame.Rect((0, 0), font.size(label))
         rect.center = (screen_rect.centerx, top + index * (slot_height + spacing) + slot_height // 2)
         buttons.append((label, rect))
@@ -206,10 +217,10 @@ def blit_text_centered(screen, font, text, center):
     screen.blit(surface, surface.get_rect(center=center))
 
 
-def draw_main_menu(screen, title_font, button_font, buttons):
-    """Draw the title and the menu buttons."""
+def draw_menu(screen, title_font, button_font, title, buttons):
+    """Draw a menu: a title at the top and a centered column of buttons."""
     screen_rect = screen.get_rect()
-    title_surface = render_outlined_text(title_font, "BASTION", TITLE_COLOR)
+    title_surface = render_outlined_text(title_font, title, TITLE_COLOR)
     title_rect = title_surface.get_rect(centerx=screen_rect.centerx, centery=screen_rect.height // 6)
     screen.blit(title_surface, title_rect)
 
@@ -242,6 +253,10 @@ class Game:
         self.clock = pygame.time.Clock()
         self.settings = load_settings()
         self.scene = MAIN_MENU
+        # Where the options screen's Back button returns to.
+        self.options_return_scene = MAIN_MENU
+        # Index into LEVELS of the level being played.
+        self.current_level = 0
         self.running = True
         self.apply_display_mode()
         self.play_menu_music()
@@ -274,7 +289,27 @@ class Game:
         self.button_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 16)
         self.fps_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 24)
         self.menu_buttons = create_menu_buttons(screen_rect, self.button_font)
+        self.pause_buttons = create_menu_buttons(screen_rect, self.button_font, PAUSE_BUTTON_LABELS)
+        self.level_select_buttons = create_menu_buttons(screen_rect, self.button_font, LEVEL_SELECT_LABELS)
         self.option_rows, self.back_rect = create_options_layout(screen_rect, self.button_font)
+        self.build_current_level()
+        self.pause_overlay = pygame.Surface(screen_rect.size, pygame.SRCALPHA)
+        self.pause_overlay.fill(PAUSE_OVERLAY_COLOR)
+
+    def build_current_level(self):
+        """Draw the current level's map, sized to the window."""
+        level = LEVELS[self.current_level]
+        self.level_surface, self.level_pos = build_level_surface(
+            level["map"], self.screen.get_size(), level["decor"]
+        )
+
+    def start_level(self, index):
+        """Load a level and start playing it."""
+        self.current_level = index
+        self.build_current_level()
+        self.scene = LEVEL
+        if pygame.mixer.get_init():
+            pygame.mixer.music.stop()
 
     def change_option(self, key, direction):
         """Step an option left (-1) or right (+1) and save the result."""
@@ -300,21 +335,52 @@ class Game:
             self.handle_main_menu_event(event)
         elif self.scene == OPTIONS:
             self.handle_options_event(event)
+        elif self.scene == LEVEL:
+            self.handle_level_event(event)
+        elif self.scene == PAUSED:
+            self.handle_pause_event(event)
+        elif self.scene == LEVEL_SELECT:
+            self.handle_level_select_event(event)
+
+    def in_gameplay(self):
+        """True while the level is shown: playing, paused, or in options opened from pause."""
+        return self.scene in (LEVEL, PAUSED) or (
+            self.scene == OPTIONS and self.options_return_scene == PAUSED
+        )
 
     def handle_main_menu_event(self, event):
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.menu_buttons:
                 if rect.collidepoint(event.pos):
-                    if label == "Options":
+                    if label == "Start":
+                        self.scene = LEVEL_SELECT
+                    elif label == "Options":
+                        self.options_return_scene = MAIN_MENU
                         self.scene = OPTIONS
                     elif label == "Exit":
                         self.running = False
                     return
 
+    def handle_level_select_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            # Esc works like the Back button.
+            self.scene = MAIN_MENU
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for index, (label, rect) in enumerate(self.level_select_buttons):
+                if rect.collidepoint(event.pos):
+                    if label == "Back":
+                        self.scene = MAIN_MENU
+                    else:
+                        self.start_level(index)
+                    return
+
     def handle_options_event(self, event):
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            # Esc works like the Back button.
+            self.scene = self.options_return_scene
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.back_rect.collidepoint(event.pos):
-                self.scene = MAIN_MENU
+                self.scene = self.options_return_scene
                 return
             for row in self.option_rows:
                 if row.left_arrow.collidepoint(event.pos):
@@ -329,12 +395,45 @@ class Game:
                 if row.key == "music_volume" and row.row_rect.collidepoint(mouse_pos):
                     self.change_option(row.key, event.y)
 
+    def handle_level_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.scene = PAUSED
+
+    def handle_pause_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.scene = LEVEL
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for label, rect in self.pause_buttons:
+                if rect.collidepoint(event.pos):
+                    if label == "Resume":
+                        self.scene = LEVEL
+                    elif label == "Options":
+                        self.options_return_scene = PAUSED
+                        self.scene = OPTIONS
+                    elif label == "Exit":
+                        self.scene = MAIN_MENU
+                        self.play_menu_music()
+                    return
+
+    def draw_level_background(self, dimmed):
+        self.screen.fill(LEVEL_BACKGROUND_COLOR)
+        self.screen.blit(self.level_surface, self.level_pos)
+        if dimmed:
+            self.screen.blit(self.pause_overlay, (0, 0))
+
     def draw(self):
-        for layer in self.layers:
-            layer.draw(self.screen)
+        if self.in_gameplay():
+            self.draw_level_background(dimmed=self.scene != LEVEL)
+        else:
+            for layer in self.layers:
+                layer.draw(self.screen)
 
         if self.scene == MAIN_MENU:
-            draw_main_menu(self.screen, self.title_font, self.button_font, self.menu_buttons)
+            draw_menu(self.screen, self.title_font, self.button_font, "BASTION", self.menu_buttons)
+        elif self.scene == PAUSED:
+            draw_menu(self.screen, self.title_font, self.button_font, "PAUSED", self.pause_buttons)
+        elif self.scene == LEVEL_SELECT:
+            draw_menu(self.screen, self.title_font, self.button_font, "SELECT LEVEL", self.level_select_buttons)
         elif self.scene == OPTIONS:
             draw_options(self.screen, self.button_font, self.option_rows, self.back_rect, self.settings)
 
@@ -347,8 +446,9 @@ class Game:
             for event in pygame.event.get():
                 self.handle_event(event)
 
-            for layer in self.layers:
-                layer.update(dt)
+            if not self.in_gameplay():
+                for layer in self.layers:
+                    layer.update(dt)
 
             self.draw()
             pygame.display.flip()
