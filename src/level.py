@@ -38,6 +38,19 @@ DECOR_SPRITES = {
     "yellow_flowers": (DECOR_SHEET, (16, 176, 16, 16)),
 }
 
+# Areas of decor sprites that block movement: name -> (x, y, width, height) within the sprite.
+# Only tree trunks and the bottom of rocks block, so actors can walk behind canopies.
+DECOR_COLLIDERS = {
+    "oak_tree": (27, 54, 14, 10),
+    "small_tree": (15, 26, 6, 6),
+    "stump": (2, 7, 12, 5),
+    "log": (5, 6, 24, 5),
+    "rock": (0, 6, 15, 8),
+    "rocks_large": (1, 6, 15, 10),
+    "rocks_tall": (3, 6, 12, 10),
+    "small_rock": (2, 7, 10, 5),
+}
+
 PATH = "#"
 GRASS = "."
 
@@ -101,10 +114,24 @@ LEVEL_1_DECOR = (
     ("grass_tuft_1", 2, 16),
 )
 
+# Level 1 enemy routes: waypoints (tile column, row) along the middle of each lane.
+# They start and end just off the map, so enemies walk in from the left and out on the right.
+LEVEL_1_PATHS = (
+    # Top lane, then down into the merged lane
+    ((-2, 3), (6, 3), (6, 8), (17, 8), (17, 4), (24, 4), (24, 12), (33, 12)),
+    # Bottom lane, then up into the merged lane
+    ((-2, 14), (11, 14), (11, 8), (17, 8), (17, 4), (24, 4), (24, 12), (33, 12)),
+)
+
 # Every playable level, in the order shown on the level select screen.
 LEVELS = (
-    {"name": "Level 1", "map": LEVEL_1_MAP, "decor": LEVEL_1_DECOR},
+    {"name": "Level 1", "map": LEVEL_1_MAP, "decor": LEVEL_1_DECOR, "paths": LEVEL_1_PATHS},
 )
+
+
+def path_to_map_pixels(path):
+    """Convert tile waypoints to map pixel positions at the centre of each tile."""
+    return [((column + 0.5) * TILE_SIZE, (row + 0.5) * TILE_SIZE) for column, row in path]
 
 # Positions (column, row) of tiles in Path_Tile.png, a 3 x 6 autotile sheet.
 # Keyed by which orthogonal neighbours are NOT path: (north, south, west, east).
@@ -178,39 +205,115 @@ def load_decor_sprites():
     return sprites
 
 
-def draw_decor(map_surface, decor):
-    """Draw decor sprites onto the map, lowest first so nearer objects overlap farther ones."""
-    sprites = load_decor_sprites()
-    placed = []
+def decor_base_y(name, row, sprite):
+    """Map y of the decor's base line, used to sort it against other objects."""
+    top = row * TILE_SIZE
+    if name in DECOR_COLLIDERS:
+        x, y, width, height = DECOR_COLLIDERS[name]
+        return top + y + height
+    return top + sprite.get_bounding_rect().bottom
+
+
+def decor_colliders(decor):
+    """Return map-space rects that block movement (tree trunks and rock bases)."""
+    rects = []
     for name, column, row in decor:
-        sprite = sprites[name]
-        position = (column * TILE_SIZE, row * TILE_SIZE)
-        placed.append((position[1] + sprite.get_height(), sprite, position))
-    for _, sprite, position in sorted(placed, key=lambda item: item[0]):
-        map_surface.blit(sprite, position)
+        if name in DECOR_COLLIDERS:
+            x, y, width, height = DECOR_COLLIDERS[name]
+            rects.append(pygame.Rect(column * TILE_SIZE + x, row * TILE_SIZE + y, width, height))
+    return rects
 
 
-def build_level_surface(level_map, screen_size, decor=()):
-    """Draw the map and its decor once and scale it to fit the screen.
+# Trees only block tower placement around their trunk (plus this margin, in map pixels
+# on every side); a tower may overlap the canopy.
+TREE_DECOR = ("oak_tree", "small_tree")
+TREE_PLACEMENT_MARGIN = 4
 
-    Returns (surface, topleft); the map keeps its aspect ratio and is centered.
-    """
+
+def decor_placement_blockers(decor):
+    """Map-space rects where towers can't be placed: tree trunks with a margin, and the
+    whole visible sprite of the other blocking decor (rocks, stumps, logs)."""
+    sprites = load_decor_sprites()
+    rects = []
+    for name, column, row in decor:
+        if name not in DECOR_COLLIDERS:
+            continue
+        if name in TREE_DECOR:
+            rect = pygame.Rect(DECOR_COLLIDERS[name]).inflate(2 * TREE_PLACEMENT_MARGIN, 2 * TREE_PLACEMENT_MARGIN)
+        else:
+            rect = sprites[name].get_bounding_rect()
+        rects.append(rect.move(column * TILE_SIZE, row * TILE_SIZE))
+    return rects
+
+
+def draw_ground(level_map):
+    """Draw the grass and path tiles of a map at native size."""
     columns, rows = len(level_map[0]), len(level_map)
     grass, path_tiles = load_map_tiles()
     rng = random.Random(1)  # fixed seed: the same path variants every time
 
-    map_surface = pygame.Surface((columns * TILE_SIZE, rows * TILE_SIZE))
+    ground = pygame.Surface((columns * TILE_SIZE, rows * TILE_SIZE))
     for y in range(rows):
         for x in range(columns):
             position = (x * TILE_SIZE, y * TILE_SIZE)
-            map_surface.blit(grass, position)
+            ground.blit(grass, position)
             if level_map[y][x] == PATH:
-                map_surface.blit(path_tiles[choose_path_tile(level_map, x, y, rng)], position)
-    draw_decor(map_surface, decor)
+                ground.blit(path_tiles[choose_path_tile(level_map, x, y, rng)], position)
+    return ground
 
-    screen_width, screen_height = screen_size
-    scale = min(screen_width / map_surface.get_width(), screen_height / map_surface.get_height())
-    size = (round(map_surface.get_width() * scale), round(map_surface.get_height() * scale))
-    scaled = pygame.transform.scale(map_surface, size)
-    topleft = ((screen_width - size[0]) // 2, (screen_height - size[1]) // 2)
-    return scaled, topleft
+
+class LevelView:
+    """A level drawn for one screen size.
+
+    The ground (tiles) is one pre-scaled image. Decor sprites are kept separate
+    so they can be depth-sorted with moving objects each frame.
+    """
+
+    def __init__(self, level_map, decor, screen_size):
+        ground = draw_ground(level_map)
+        self.map_rect = ground.get_rect()  # map bounds in native pixels
+        self.level_map = level_map
+        self.colliders = decor_colliders(decor)
+        self.placement_blockers = decor_placement_blockers(decor)
+
+        screen_width, screen_height = screen_size
+        self.scale = min(screen_width / ground.get_width(), screen_height / ground.get_height())
+        size = (round(ground.get_width() * self.scale), round(ground.get_height() * self.scale))
+        self.ground = pygame.transform.scale(ground, size)
+        self.topleft = ((screen_width - size[0]) // 2, (screen_height - size[1]) // 2)
+
+        sprites = load_decor_sprites()
+        scaled_sprites = {}
+        self.decor = []  # (base y in map pixels, scaled sprite, screen position)
+        for name, column, row in decor:
+            sprite = sprites[name]
+            if name not in scaled_sprites:
+                scaled_size = (round(sprite.get_width() * self.scale), round(sprite.get_height() * self.scale))
+                scaled_sprites[name] = pygame.transform.scale(sprite, scaled_size)
+            screen_pos = self.to_screen(column * TILE_SIZE, row * TILE_SIZE)
+            self.decor.append((decor_base_y(name, row, sprite), scaled_sprites[name], screen_pos))
+
+    def to_screen(self, x, y):
+        """Convert a map position (native pixels) to a screen position."""
+        return (self.topleft[0] + round(x * self.scale), self.topleft[1] + round(y * self.scale))
+
+    def draw(self, screen, actors=(), overlays=()):
+        """Draw the ground, then decor and actors sorted by base y (lower is nearer),
+        then overlays (such as arrows in flight) on top.
+
+        Actors need a `base_y` attribute; actors and overlays need `draw(screen, view)`.
+        """
+        screen.blit(self.ground, self.topleft)
+        # Clip to the map so enemies walking in from off-screen never draw over the letterbox.
+        previous_clip = screen.get_clip()
+        screen.set_clip(pygame.Rect(self.topleft, self.ground.get_size()))
+        drawables = [(base_y, 0, sprite, pos) for base_y, sprite, pos in self.decor]
+        drawables += [(actor.base_y, 1, actor, None) for actor in actors]
+        for _, kind, item, pos in sorted(drawables, key=lambda entry: (entry[0], entry[1])):
+            if kind == 0:
+                screen.blit(item, pos)
+            else:
+                item.draw(screen, self)
+        for overlay in overlays:
+            overlay.draw(screen, self)
+        screen.set_clip(previous_clip)

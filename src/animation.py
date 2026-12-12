@@ -1,0 +1,95 @@
+"""Character sprite animations: loading strips, scaling to the level and drawing frames."""
+
+import functools
+import math
+import os
+
+import pygame
+
+FRAME_SIZE = 100  # character animation strips are rows of 100 x 100 cells
+
+
+class SpriteSheet:
+    """All animations of one character, facing right in the source images.
+
+    Frames are cropped to one shared box so `anchor` (the feet) is the same for
+    every frame. Call `set_scale` with the level's scale before drawing.
+    """
+
+    def __init__(self, directory, animations, frame_anchor):
+        """`animations` maps name -> (file, frames per second)."""
+        self.fps = {name: fps for name, (_, fps) in animations.items()}
+
+        strips = {}
+        for name, (file_name, _) in animations.items():
+            strip = pygame.image.load(os.path.join(directory, file_name)).convert_alpha()
+            count = strip.get_width() // FRAME_SIZE
+            strips[name] = [strip.subsurface((i * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE)) for i in range(count)]
+
+        crop = None
+        for frames in strips.values():
+            for frame in frames:
+                box = frame.get_bounding_rect()
+                crop = box if crop is None else crop.union(box)
+
+        self.native_frames = {name: [f.subsurface(crop).copy() for f in strip] for name, strip in strips.items()}
+        self.native_anchor = (frame_anchor[0] - crop.x, frame_anchor[1] - crop.y)
+        self.width = crop.width
+        self.scale = None
+        self.frames = {}
+        self.anchor = {}
+
+    def frame_count(self, name):
+        return len(self.native_frames[name])
+
+    def duration(self, name):
+        """Seconds one play-through of an animation takes."""
+        return self.frame_count(name) / self.fps[name]
+
+    def frame_index(self, name, time, loop=True):
+        index = int(time * self.fps[name])
+        count = self.frame_count(name)
+        return index % count if loop else min(index, count - 1)
+
+    def set_scale(self, scale):
+        """Scale every frame to the level's on-screen size, facing both ways."""
+        if scale == self.scale:
+            return
+        self.scale = scale
+        self.frames = {}
+        for name, frames in self.native_frames.items():
+            scaled = [
+                pygame.transform.scale(f, (round(f.get_width() * scale), round(f.get_height() * scale)))
+                for f in frames
+            ]
+            self.frames[(name, True)] = scaled
+            self.frames[(name, False)] = [pygame.transform.flip(f, True, False) for f in scaled]
+
+        anchor_x, anchor_y = self.native_anchor
+        self.anchor[True] = (anchor_x * scale, anchor_y * scale)
+        self.anchor[False] = ((self.width - anchor_x) * scale, anchor_y * scale)
+
+    def draw(self, screen, view, position, name, index, facing_right):
+        """Draw one frame with its feet at `position` (map pixels)."""
+        frame = self.frames[(name, facing_right)][index]
+        screen_x, screen_y = view.to_screen(*position)
+        anchor_x, anchor_y = self.anchor[facing_right]
+        screen.blit(frame, (round(screen_x - anchor_x), round(screen_y - anchor_y)))
+
+
+ROTATION_STEPS = 32  # rotated sprites (tower weapons, bolts, arrows) are rounded to this many directions
+
+
+def angle_toward(dx, dy):
+    """Counter-clockwise rotation (degrees) that turns an up-pointing sprite toward (dx, dy)."""
+    return -math.degrees(math.atan2(dy, dx)) - 90
+
+
+@functools.lru_cache(maxsize=1024)
+def _rotated(image, step):
+    return pygame.transform.rotate(image, step * 360 / ROTATION_STEPS)
+
+
+def rotated(image, angle):
+    """The image rotated about its centre, rounded to one of ROTATION_STEPS directions (cached)."""
+    return _rotated(image, round(angle * ROTATION_STEPS / 360) % ROTATION_STEPS)

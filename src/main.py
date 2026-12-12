@@ -4,13 +4,17 @@ Entry point of the game: opens the game window locked to 60 FPS and shows
 the main menu and the options screen.
 """
 
-import functools
 import os
 
 import pygame
 
-from level import LEVELS, build_level_surface
+from enemy import EnemySpawner, load_enemy_sheets
+from level import LEVELS, LevelView, path_to_map_pixels
+from hud import TowerBar
+from player import Player
+from tower import TOWER_TYPES, PlacementPreview, Tower, TowerSprite, can_place, footprint_under_mouse
 from settings import load_settings, save_settings
+from text import render_outlined_text
 
 FPS = 60
 WINDOWED_SIZE = (1280, 720)
@@ -36,8 +40,6 @@ MAIN_MENU_LAYERS = (
 
 TITLE_COLOR = (230, 230, 230)
 BUTTON_TEXT_COLOR = (230, 230, 230)
-TEXT_OUTLINE_COLOR = (0, 0, 0)
-TEXT_OUTLINE_WIDTH = 4
 
 BUTTON_LABELS = ("Start", "Options", "Exit")
 PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
@@ -60,6 +62,7 @@ MAIN_MENU = "main_menu"
 OPTIONS = "options"
 LEVEL = "level"
 PAUSED = "paused"
+PLACING = "placing"  # the game is frozen while the player places a bought tower
 LEVEL_SELECT = "level_select"
 
 LEVEL_BACKGROUND_COLOR = (0, 0, 0)
@@ -192,25 +195,6 @@ def load_parallax_layers(screen_size):
     return layers
 
 
-@functools.lru_cache(maxsize=None)
-def render_outlined_text(font, text, color, outline_color=TEXT_OUTLINE_COLOR, width=TEXT_OUTLINE_WIDTH):
-    """Render text with a solid outline `width` pixels thick around every glyph.
-
-    Results are cached, because building the outline is too slow to repeat every frame.
-    """
-    text_surface = font.render(text, True, color)
-    outline_surface = font.render(text, True, outline_color)
-
-    size = (text_surface.get_width() + 2 * width, text_surface.get_height() + 2 * width)
-    result = pygame.Surface(size, pygame.SRCALPHA)
-    for dx in range(-width, width + 1):
-        for dy in range(-width, width + 1):
-            if dx or dy:
-                result.blit(outline_surface, (width + dx, width + dy))
-    result.blit(text_surface, (width, width))
-    return result
-
-
 def blit_text_centered(screen, font, text, center):
     """Draw outlined button-style text centered on a point."""
     surface = render_outlined_text(font, text, BUTTON_TEXT_COLOR)
@@ -257,6 +241,16 @@ class Game:
         self.options_return_scene = MAIN_MENU
         # Index into LEVELS of the level being played.
         self.current_level = 0
+        self.player = None
+        self.enemy_sheets = {}
+        self.enemies = []
+        self.projectiles = []
+        self.spawner = None
+        self.towers = []
+        self.coins = 0
+        self.placing_tower = None  # tower type being placed, in the PLACING scene
+        # Tower images are loaded once; they only need rescaling when the window changes.
+        self.tower_sprites = None
         self.running = True
         self.apply_display_mode()
         self.play_menu_music()
@@ -299,14 +293,36 @@ class Game:
     def build_current_level(self):
         """Draw the current level's map, sized to the window."""
         level = LEVELS[self.current_level]
-        self.level_surface, self.level_pos = build_level_surface(
-            level["map"], self.screen.get_size(), level["decor"]
-        )
+        self.level_view = LevelView(level["map"], level["decor"], self.screen.get_size())
+        if self.player:
+            self.player.set_scale(self.level_view.scale)
+        for sheet in self.enemy_sheets.values():
+            sheet.set_scale(self.level_view.scale)
+        if self.tower_sprites is None:
+            self.tower_sprites = {name: TowerSprite(tower_type) for name, tower_type in TOWER_TYPES.items()}
+        for sprite in self.tower_sprites.values():
+            sprite.set_scale(self.level_view.scale)
+        costs = {name: tower_type["cost"] for name, tower_type in TOWER_TYPES.items()}
+        self.tower_bar = TowerBar(self.screen.get_rect(), self.fps_font, self.tower_sprites, costs)
 
     def start_level(self, index):
-        """Load a level and start playing it."""
+        """Load a level and start playing it, with the soldier in the middle of the map."""
         self.current_level = index
+        self.player = None
         self.build_current_level()
+        self.player = Player(self.level_view.map_rect.center)
+        self.player.set_scale(self.level_view.scale)
+
+        self.enemy_sheets = load_enemy_sheets()
+        for sheet in self.enemy_sheets.values():
+            sheet.set_scale(self.level_view.scale)
+        self.enemies = []
+        self.projectiles = []
+        self.towers = []
+        self.coins = 0
+        self.placing_tower = None
+        paths = [path_to_map_pixels(path) for path in LEVELS[index]["paths"]]
+        self.spawner = EnemySpawner(self.enemy_sheets, paths)
         self.scene = LEVEL
         if pygame.mixer.get_init():
             pygame.mixer.music.stop()
@@ -339,12 +355,14 @@ class Game:
             self.handle_level_event(event)
         elif self.scene == PAUSED:
             self.handle_pause_event(event)
+        elif self.scene == PLACING:
+            self.handle_placing_event(event)
         elif self.scene == LEVEL_SELECT:
             self.handle_level_select_event(event)
 
     def in_gameplay(self):
         """True while the level is shown: playing, paused, or in options opened from pause."""
-        return self.scene in (LEVEL, PAUSED) or (
+        return self.scene in (LEVEL, PAUSED, PLACING) or (
             self.scene == OPTIONS and self.options_return_scene == PAUSED
         )
 
@@ -398,6 +416,38 @@ class Game:
     def handle_level_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             self.scene = PAUSED
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            name = self.tower_bar.slot_at(event.pos)
+            if name and self.coins >= TOWER_TYPES[name]["cost"]:
+                self.placing_tower = name
+                self.scene = PLACING
+
+    def placement_footprint(self):
+        """The footprint under the mouse, and whether the tower can be placed there."""
+        footprint = footprint_under_mouse(self.level_view, pygame.mouse.get_pos())
+        blockers = (
+            self.level_view.placement_blockers
+            + [tower.footprint for tower in self.towers]
+            + [self.player.feet_rect(self.player.x, self.player.y)]
+        )
+        valid = can_place(footprint, self.level_view.level_map, blockers, self.level_view.map_rect)
+        return footprint, valid
+
+    def handle_placing_event(self, event):
+        """Left click on a valid spot places the tower; right click or Esc cancels (no cost)."""
+        cancel = (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE) or (
+            event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
+        )
+        if cancel:
+            self.placing_tower = None
+            self.scene = LEVEL
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            footprint, valid = self.placement_footprint()
+            if valid:
+                self.towers.append(Tower(self.tower_sprites[self.placing_tower], footprint))
+                self.coins -= TOWER_TYPES[self.placing_tower]["cost"]
+                self.placing_tower = None
+                self.scene = LEVEL
 
     def handle_pause_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -417,13 +467,18 @@ class Game:
 
     def draw_level_background(self, dimmed):
         self.screen.fill(LEVEL_BACKGROUND_COLOR)
-        self.screen.blit(self.level_surface, self.level_pos)
+        actors = [self.player, *self.enemies, *self.towers]
+        if self.scene == PLACING:
+            footprint, valid = self.placement_footprint()
+            actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
+        self.level_view.draw(self.screen, actors, self.projectiles)
+        self.tower_bar.draw(self.screen, self.coins)
         if dimmed:
             self.screen.blit(self.pause_overlay, (0, 0))
 
     def draw(self):
         if self.in_gameplay():
-            self.draw_level_background(dimmed=self.scene != LEVEL)
+            self.draw_level_background(dimmed=self.scene not in (LEVEL, PLACING))
         else:
             for layer in self.layers:
                 layer.draw(self.screen)
@@ -440,13 +495,38 @@ class Game:
         if self.settings["show_fps"]:
             draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps())
 
+    def update_level(self, dt):
+        self.spawner.update(dt, self.enemies)
+        self.player.update(
+            dt,
+            pygame.key.get_pressed(),
+            self.level_view.colliders + [tower.footprint for tower in self.towers],
+            self.level_view.map_rect,
+            self.enemies,
+            self.projectiles,
+        )
+        for tower in self.towers:
+            tower.update(dt, self.enemies, self.projectiles)
+        for projectile in self.projectiles:
+            projectile.update(dt)
+        for enemy in self.enemies:
+            enemy.update(dt, self.player)
+        for enemy in self.enemies:
+            if enemy.state == "death" and not enemy.coin_awarded:
+                enemy.coin_awarded = True
+                self.coins += 1
+        self.projectiles = [projectile for projectile in self.projectiles if not projectile.removed]
+        self.enemies = [enemy for enemy in self.enemies if not enemy.removed]
+
     def run(self):
         dt = 0.0
         while self.running:
             for event in pygame.event.get():
                 self.handle_event(event)
 
-            if not self.in_gameplay():
+            if self.scene == LEVEL:
+                self.update_level(dt)
+            elif not self.in_gameplay():
                 for layer in self.layers:
                     layer.update(dt)
 

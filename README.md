@@ -8,7 +8,16 @@ A tower defense game written in Python with Pygame.
 
 <!-- Numbered, checkable goals. To be filled in as features are decided. -->
 
-1. _TBD_
+1. **Menus and the first level**
+   - [x] Add a main menu with an animated background and music.
+   - [x] Add an options screen with saved settings.
+   - [x] Add level selection and the first level map.
+   - [x] Add a pause screen.
+2. **Core gameplay**
+   - [x] Add a player character with movement and attacks.
+   - [x] Add the initial enemies.
+   - [x] Add the initial tower and tower placement.
+   - [x] Add coins for buying towers.
 
 ## Agentic stack used
 

@@ -1,0 +1,162 @@
+"""Enemies that walk along a level's lanes, and the spawner that sends them in."""
+
+import math
+import os
+import random
+
+from animation import SpriteSheet
+
+ENEMIES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Enemies")
+
+# Enemy types: folder in assets/Enemies, file name prefix, feet position inside a
+# 100 x 100 frame, and frames per second of each animation. Both use Attack01 as melee.
+ENEMY_TYPES = {
+    "blood_monster": {
+        "folder": os.path.join("Blood Monster_A", "Blood Monster_A with shadows"),
+        "prefix": "Blood Monster_A",
+        "anchor": (52, 58),
+        "fps": {"walk": 10, "attack": 12, "hurt": 12, "death": 8},
+    },
+    "demon": {
+        "folder": os.path.join("Demon_A", "Demon_A with shadows"),
+        "prefix": "Demon_A",
+        "anchor": (53, 58),
+        "fps": {"walk": 10, "attack": 12, "hurt": 12, "death": 8},
+    },
+}
+# Animation name -> file suffix.
+ENEMY_ANIMATION_FILES = {"walk": "Walk", "attack": "Attack01", "hurt": "Hurt", "death": "Death"}
+
+ENEMY_SPEED = 32  # map pixels per second (2 tiles per second)
+ENEMY_ATTACK_RANGE = 18  # map pixels between feet; the enemy stops and attacks the player this close
+ENEMY_HEALTH = 15  # 3 sword hits (5 damage) or 5 arrows (3 damage)
+
+ENEMY_SPAWN_INTERVAL = 5.0  # seconds between spawns
+
+
+def load_enemy_sheets():
+    """Return a SpriteSheet for every enemy type, keyed by type name."""
+    sheets = {}
+    for name, enemy_type in ENEMY_TYPES.items():
+        animations = {
+            animation: (f"{enemy_type['prefix']}_{suffix}.png", enemy_type["fps"][animation])
+            for animation, suffix in ENEMY_ANIMATION_FILES.items()
+        }
+        directory = os.path.join(ENEMIES_DIR, enemy_type["folder"])
+        sheets[name] = SpriteSheet(directory, animations, enemy_type["anchor"])
+    return sheets
+
+
+class Enemy:
+    """A monster following a list of waypoints (map pixels), feet on the path.
+
+    Its `body_y` (a bit above the feet) is where arrows aim.
+    """
+
+    def __init__(self, sheet, path):
+        self.sheet = sheet
+        self.path = path
+        self.x, self.y = path[0]
+        self.next_waypoint = 1
+        self.facing_right = True
+        self.state = "walk"  # walk, attack, hurt or death
+        self.animation_time = 0.0
+        self.health = ENEMY_HEALTH
+        self.removed = False  # set when it has left the map or finished dying
+        self.coin_awarded = False  # the player gets one coin per kill
+
+    @property
+    def base_y(self):
+        return self.y
+
+    @property
+    def body_y(self):
+        return self.y - 8
+
+    @property
+    def targetable(self):
+        return self.state != "death" and not self.removed
+
+    def set_state(self, state):
+        self.state = state
+        self.animation_time = 0.0
+
+    def take_hit(self, damage, interrupts_attack=False):
+        """Lose health; play hurt, or death once health runs out.
+
+        Sword hits (`interrupts_attack=True`) always play the hurt animation. Other
+        hits (arrows) don't interrupt an attack that is already in progress.
+        """
+        if not self.targetable:
+            return
+        self.health -= damage
+        if self.health <= 0:
+            self.set_state("death")
+        elif interrupts_attack or self.state != "attack":
+            self.set_state("hurt")
+
+    def recovery_time(self):
+        """Seconds for this enemy to play its hurt animation and then one full attack."""
+        return self.sheet.duration("hurt") + self.sheet.duration("attack")
+
+    def update(self, dt, player):
+        self.animation_time += dt
+        animation_done = self.animation_time >= self.sheet.duration(self.state)
+
+        if self.state == "death":
+            if animation_done:
+                self.removed = True
+            return
+        if self.state in ("hurt", "attack") and not animation_done:
+            return
+
+        # Attack the player when close: stand still and swing. (The player cannot die yet.)
+        if math.hypot(player.x - self.x, player.y - self.y) <= ENEMY_ATTACK_RANGE:
+            self.facing_right = player.x >= self.x
+            self.set_state("attack")
+            return
+
+        if self.state != "walk":
+            self.set_state("walk")
+        self.walk(ENEMY_SPEED * dt)
+
+    def walk(self, distance):
+        """Move along the path; the enemy is removed once it passes the last waypoint."""
+        while distance > 0 and self.next_waypoint < len(self.path):
+            target_x, target_y = self.path[self.next_waypoint]
+            dx, dy = target_x - self.x, target_y - self.y
+            remaining = math.hypot(dx, dy)
+            if dx:
+                self.facing_right = dx > 0
+            if remaining <= distance:
+                self.x, self.y = target_x, target_y
+                self.next_waypoint += 1
+                distance -= remaining
+            else:
+                self.x += dx / remaining * distance
+                self.y += dy / remaining * distance
+                distance = 0
+        if self.next_waypoint >= len(self.path):
+            self.removed = True
+
+    def draw(self, screen, view):
+        loop = self.state == "walk"
+        index = self.sheet.frame_index(self.state, self.animation_time, loop=loop)
+        self.sheet.draw(screen, view, (self.x, self.y), self.state, index, self.facing_right)
+
+
+class EnemySpawner:
+    """Sends a new enemy in every ENEMY_SPAWN_INTERVAL seconds: a random type on a random path."""
+
+    def __init__(self, sheets, paths, rng=None):
+        self.sheets = sheets
+        self.paths = paths
+        self.rng = rng or random.Random()
+        self.time_until_spawn = 0.0  # the first enemy comes right away
+
+    def update(self, dt, enemies):
+        self.time_until_spawn -= dt
+        if self.time_until_spawn <= 0:
+            self.time_until_spawn += ENEMY_SPAWN_INTERVAL
+            sheet = self.sheets[self.rng.choice(sorted(self.sheets))]
+            enemies.append(Enemy(sheet, self.rng.choice(self.paths)))
