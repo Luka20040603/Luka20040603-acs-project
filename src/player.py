@@ -19,7 +19,11 @@ ANIMATIONS = {
     "walk": ("Soldier_Walk.png", 12),
     "sword": ("Soldier_Attack01.png", 8),
     "bow": ("Soldier_Attack03.png", 12),
+    "hurt": ("Soldier_Hurt.png", 12),
+    "death": ("Soldier_Death.png", 8),
 }
+
+PLAYER_MAX_HEALTH = 6  # an enemy hit takes 1, so 6 hits end the game
 
 PLAYER_SPEED = 64  # map pixels per second (4 tiles per second)
 FEET_SIZE = (10, 5)  # collision box at the soldier's feet, in map pixels
@@ -55,6 +59,9 @@ class Player:
         self.attack_hit_done = False
         self.attack_cooldown = 0.0  # seconds until the next attack is allowed
         self.sword_hit_target = None  # the enemy this swing hit, if any
+        self.health = PLAYER_MAX_HEALTH
+        self.hurt = False  # playing the hurt animation: no moving or attacking
+        self.death_finished = False  # the death animation has played to the end
 
     @property
     def base_y(self):
@@ -127,11 +134,51 @@ class Player:
             start = (self.x + (offset_x if self.facing_right else -offset_x), self.y + offset_y)
             projectiles.append(Arrow(start, target))
 
+    @property
+    def dead(self):
+        return self.health <= 0
+
+    def heal(self, amount):
+        if not self.dead:
+            self.health = min(PLAYER_MAX_HEALTH, self.health + amount)
+
+    def take_hit(self, damage):
+        """Lose health and play the hurt animation (or death at 0 health), which cancels
+        the current attack."""
+        if self.dead:
+            return
+        self.health = max(0, self.health - damage)
+        if self.dead:
+            self.attacking = False
+            self.hurt = False
+            self.animation = "death"
+            self.animation_time = 0.0
+            return
+        if self.attacking:
+            self.attacking = False
+            if self.animation == "sword" and self.attack_hit_done:
+                self.attack_cooldown = self.sword_cooldown()
+        self.hurt = True
+        self.animation = "hurt"
+        self.animation_time = 0.0
+
     def update(self, dt, keys, obstacles, bounds, enemies, projectiles):
         """Move with WASD, attack the nearest enemy in range, and advance the animation.
 
+        While the hurt animation plays the soldier can't move or attack.
         New arrows are appended to `projectiles`.
         """
+        if self.dead:
+            self.animation_time += dt
+            self.death_finished = self.animation_time >= self.sheet.duration("death")
+            return
+        if self.hurt:
+            self.animation_time += dt
+            self.attack_cooldown = max(0.0, self.attack_cooldown - dt)
+            if self.animation_time < self.sheet.duration("hurt"):
+                return
+            self.hurt = False
+
         dx = keys[pygame.K_d] - keys[pygame.K_a]
         dy = keys[pygame.K_s] - keys[pygame.K_w]
         moving = dx != 0 or dy != 0
@@ -173,5 +220,6 @@ class Player:
                 self.set_animation("walk" if moving else "idle")
 
     def draw(self, screen, view):
-        index = self.sheet.frame_index(self.animation, self.animation_time)
+        loop = self.animation not in ("hurt", "death")
+        index = self.sheet.frame_index(self.animation, self.animation_time, loop=loop)
         self.sheet.draw(screen, view, (self.x, self.y), self.animation, index, self.facing_right)

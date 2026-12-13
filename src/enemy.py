@@ -15,21 +15,28 @@ ENEMY_TYPES = {
         "folder": os.path.join("Blood Monster_A", "Blood Monster_A with shadows"),
         "prefix": "Blood Monster_A",
         "anchor": (52, 58),
-        "fps": {"walk": 10, "attack": 12, "hurt": 12, "death": 8},
+        "fps": {"walk": 10, "idle": 8, "attack": 12, "hurt": 12, "death": 8},
+        "hit_frame": 4,  # frame of the attack where the hit lands
     },
     "demon": {
         "folder": os.path.join("Demon_A", "Demon_A with shadows"),
         "prefix": "Demon_A",
         "anchor": (53, 58),
-        "fps": {"walk": 10, "attack": 12, "hurt": 12, "death": 8},
+        "fps": {"walk": 10, "idle": 8, "attack": 12, "hurt": 12, "death": 8},
+        "hit_frame": 4,
     },
 }
 # Animation name -> file suffix.
-ENEMY_ANIMATION_FILES = {"walk": "Walk", "attack": "Attack01", "hurt": "Hurt", "death": "Death"}
+ENEMY_ANIMATION_FILES = {"walk": "Walk", "idle": "Idle", "attack": "Attack01", "hurt": "Hurt", "death": "Death"}
 
 ENEMY_SPEED = 32  # map pixels per second (2 tiles per second)
 ENEMY_ATTACK_RANGE = 18  # map pixels between feet; the enemy stops and attacks the player this close
 ENEMY_HEALTH = 15  # 3 sword hits (5 damage) or 5 arrows (3 damage)
+ENEMY_DAMAGE = 1  # player health lost per enemy hit (1/6 of the player's health)
+ENEMY_HIT_REACH = ENEMY_ATTACK_RANGE + 8  # the hit still lands if the player stepped back a bit
+# After each attack the enemy stands idle this long before it can attack (or walk) again,
+# so the soldier can recover from his hurt animation and land his next sword hit.
+ENEMY_ATTACK_PAUSE = 0.75
 
 ENEMY_SPAWN_INTERVAL = 5.0  # seconds between spawns
 
@@ -44,6 +51,7 @@ def load_enemy_sheets():
         }
         directory = os.path.join(ENEMIES_DIR, enemy_type["folder"])
         sheets[name] = SpriteSheet(directory, animations, enemy_type["anchor"])
+        sheets[name].hit_frame = enemy_type["hit_frame"]
     return sheets
 
 
@@ -59,11 +67,13 @@ class Enemy:
         self.x, self.y = path[0]
         self.next_waypoint = 1
         self.facing_right = True
-        self.state = "walk"  # walk, attack, hurt or death
+        self.state = "walk"  # walk, attack, idle (pause after an attack), hurt or death
         self.animation_time = 0.0
         self.health = ENEMY_HEALTH
         self.removed = False  # set when it has left the map or finished dying
+        self.died = False  # removed because its death animation finished (not by leaving the map)
         self.coin_awarded = False  # the player gets one coin per kill
+        self.attack_hit_done = False  # the current attack has reached its hit frame
 
     @property
     def base_y(self):
@@ -80,6 +90,7 @@ class Enemy:
     def set_state(self, state):
         self.state = state
         self.animation_time = 0.0
+        self.attack_hit_done = False
 
     def take_hit(self, damage, interrupts_attack=False):
         """Lose health; play hurt, or death once health runs out.
@@ -106,12 +117,22 @@ class Enemy:
         if self.state == "death":
             if animation_done:
                 self.removed = True
+                self.died = True
             return
+        if self.state == "attack" and not self.attack_hit_done:
+            if int(self.animation_time * self.sheet.fps["attack"]) >= self.sheet.hit_frame:
+                self.attack_hit_done = True
+                if math.hypot(player.x - self.x, player.y - self.y) <= ENEMY_HIT_REACH:
+                    player.take_hit(ENEMY_DAMAGE)
         if self.state in ("hurt", "attack") and not animation_done:
             return
+        if self.state == "attack":
+            self.set_state("idle")
+        if self.state == "idle" and self.animation_time < ENEMY_ATTACK_PAUSE:
+            return
 
-        # Attack the player when close: stand still and swing. (The player cannot die yet.)
-        if math.hypot(player.x - self.x, player.y - self.y) <= ENEMY_ATTACK_RANGE:
+        # Attack the player when close: stand still and swing.
+        if not player.dead and math.hypot(player.x - self.x, player.y - self.y) <= ENEMY_ATTACK_RANGE:
             self.facing_right = player.x >= self.x
             self.set_state("attack")
             return
@@ -140,7 +161,7 @@ class Enemy:
             self.removed = True
 
     def draw(self, screen, view):
-        loop = self.state == "walk"
+        loop = self.state in ("walk", "idle")
         index = self.sheet.frame_index(self.state, self.animation_time, loop=loop)
         self.sheet.draw(screen, view, (self.x, self.y), self.state, index, self.facing_right)
 

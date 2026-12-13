@@ -5,13 +5,15 @@ the main menu and the options screen.
 """
 
 import os
+import random
 
 import pygame
 
 from enemy import EnemySpawner, load_enemy_sheets
+from food import FOOD_HEAL_FRACTION, FoodSprites, maybe_drop_food
 from level import LEVELS, LevelView, path_to_map_pixels
-from hud import TowerBar
-from player import Player
+from hud import CoinCounter, HealthBar, TowerBar
+from player import PLAYER_MAX_HEALTH, Player
 from tower import TOWER_TYPES, PlacementPreview, Tower, TowerSprite, can_place, footprint_under_mouse
 from settings import load_settings, save_settings
 from text import render_outlined_text
@@ -43,6 +45,7 @@ BUTTON_TEXT_COLOR = (230, 230, 230)
 
 BUTTON_LABELS = ("Start", "Options", "Exit")
 PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
+GAME_OVER_BUTTON_LABELS = ("Try Again", "Exit")
 # Level select screen: one button per level, then Back.
 LEVEL_SELECT_LABELS = tuple(level["name"] for level in LEVELS) + ("Back",)
 
@@ -63,6 +66,7 @@ OPTIONS = "options"
 LEVEL = "level"
 PAUSED = "paused"
 PLACING = "placing"  # the game is frozen while the player places a bought tower
+GAME_OVER = "game_over"  # the player's health ran out
 LEVEL_SELECT = "level_select"
 
 LEVEL_BACKGROUND_COLOR = (0, 0, 0)
@@ -223,9 +227,9 @@ def draw_options(screen, font, rows, back_rect, settings):
 
 
 def draw_fps_counter(screen, font, fps):
-    """Draw the FPS counter in the top left corner."""
+    """Draw the FPS counter in the top right corner."""
     surface = render_outlined_text(font, str(round(fps)), BUTTON_TEXT_COLOR)
-    screen.blit(surface, (FPS_COUNTER_MARGIN, FPS_COUNTER_MARGIN))
+    screen.blit(surface, surface.get_rect(topright=(screen.get_width() - FPS_COUNTER_MARGIN, FPS_COUNTER_MARGIN)))
 
 
 class Game:
@@ -249,6 +253,9 @@ class Game:
         self.towers = []
         self.coins = 0
         self.placing_tower = None  # tower type being placed, in the PLACING scene
+        self.food = []
+        self.food_sprites = None
+        self.rng = random.Random()
         # Tower images are loaded once; they only need rescaling when the window changes.
         self.tower_sprites = None
         self.running = True
@@ -284,6 +291,7 @@ class Game:
         self.fps_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 24)
         self.menu_buttons = create_menu_buttons(screen_rect, self.button_font)
         self.pause_buttons = create_menu_buttons(screen_rect, self.button_font, PAUSE_BUTTON_LABELS)
+        self.game_over_buttons = create_menu_buttons(screen_rect, self.button_font, GAME_OVER_BUTTON_LABELS)
         self.level_select_buttons = create_menu_buttons(screen_rect, self.button_font, LEVEL_SELECT_LABELS)
         self.option_rows, self.back_rect = create_options_layout(screen_rect, self.button_font)
         self.build_current_level()
@@ -293,7 +301,7 @@ class Game:
     def build_current_level(self):
         """Draw the current level's map, sized to the window."""
         level = LEVELS[self.current_level]
-        self.level_view = LevelView(level["map"], level["decor"], self.screen.get_size())
+        self.level_view = LevelView(level["map"], level["decor"], self.screen.get_size(), level.get("ponds", ()))
         if self.player:
             self.player.set_scale(self.level_view.scale)
         for sheet in self.enemy_sheets.values():
@@ -302,8 +310,13 @@ class Game:
             self.tower_sprites = {name: TowerSprite(tower_type) for name, tower_type in TOWER_TYPES.items()}
         for sprite in self.tower_sprites.values():
             sprite.set_scale(self.level_view.scale)
+        if self.food_sprites is None:
+            self.food_sprites = FoodSprites()
+        self.food_sprites.set_scale(self.level_view.scale)
         costs = {name: tower_type["cost"] for name, tower_type in TOWER_TYPES.items()}
-        self.tower_bar = TowerBar(self.screen.get_rect(), self.fps_font, self.tower_sprites, costs)
+        self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, self.level_view.scale)
+        self.health_bar = HealthBar(self.screen.get_rect(), self.level_view.scale)
+        self.coin_counter = CoinCounter(self.health_bar, self.fps_font, self.level_view.scale)
 
     def start_level(self, index):
         """Load a level and start playing it, with the soldier in the middle of the map."""
@@ -321,6 +334,7 @@ class Game:
         self.towers = []
         self.coins = 0
         self.placing_tower = None
+        self.food = []
         paths = [path_to_map_pixels(path) for path in LEVELS[index]["paths"]]
         self.spawner = EnemySpawner(self.enemy_sheets, paths)
         self.scene = LEVEL
@@ -357,12 +371,14 @@ class Game:
             self.handle_pause_event(event)
         elif self.scene == PLACING:
             self.handle_placing_event(event)
+        elif self.scene == GAME_OVER:
+            self.handle_game_over_event(event)
         elif self.scene == LEVEL_SELECT:
             self.handle_level_select_event(event)
 
     def in_gameplay(self):
         """True while the level is shown: playing, paused, or in options opened from pause."""
-        return self.scene in (LEVEL, PAUSED, PLACING) or (
+        return self.scene in (LEVEL, PAUSED, PLACING, GAME_OVER) or (
             self.scene == OPTIONS and self.options_return_scene == PAUSED
         )
 
@@ -465,14 +481,28 @@ class Game:
                         self.play_menu_music()
                     return
 
+    def handle_game_over_event(self, event):
+        """Try Again restarts the current level; Exit returns to the main menu."""
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for label, rect in self.game_over_buttons:
+                if rect.collidepoint(event.pos):
+                    if label == "Try Again":
+                        self.start_level(self.current_level)
+                    elif label == "Exit":
+                        self.scene = MAIN_MENU
+                        self.play_menu_music()
+                    return
+
     def draw_level_background(self, dimmed):
         self.screen.fill(LEVEL_BACKGROUND_COLOR)
-        actors = [self.player, *self.enemies, *self.towers]
+        actors = [self.player, *self.enemies, *self.towers, *self.food]
         if self.scene == PLACING:
             footprint, valid = self.placement_footprint()
             actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
         self.level_view.draw(self.screen, actors, self.projectiles)
         self.tower_bar.draw(self.screen, self.coins)
+        self.health_bar.draw(self.screen, self.player.health, PLAYER_MAX_HEALTH)
+        self.coin_counter.draw(self.screen, self.coins)
         if dimmed:
             self.screen.blit(self.pause_overlay, (0, 0))
 
@@ -487,6 +517,8 @@ class Game:
             draw_menu(self.screen, self.title_font, self.button_font, "BASTION", self.menu_buttons)
         elif self.scene == PAUSED:
             draw_menu(self.screen, self.title_font, self.button_font, "PAUSED", self.pause_buttons)
+        elif self.scene == GAME_OVER:
+            draw_menu(self.screen, self.title_font, self.button_font, "GAME OVER", self.game_over_buttons)
         elif self.scene == LEVEL_SELECT:
             draw_menu(self.screen, self.title_font, self.button_font, "SELECT LEVEL", self.level_select_buttons)
         elif self.scene == OPTIONS:
@@ -516,7 +548,26 @@ class Game:
                 enemy.coin_awarded = True
                 self.coins += 1
         self.projectiles = [projectile for projectile in self.projectiles if not projectile.removed]
+        for enemy in self.enemies:
+            if enemy.died:
+                food = maybe_drop_food(
+                    self.food_sprites, (enemy.x, enemy.y), self.level_view, self.food, self.rng
+                )
+                if food:
+                    self.food.append(food)
         self.enemies = [enemy for enemy in self.enemies if not enemy.removed]
+
+        feet = self.player.feet_rect(self.player.x, self.player.y)
+        for food in self.food:
+            food.update(dt)
+            if not food.removed and not self.player.dead and food.rect.colliderect(feet):
+                self.player.heal(round(PLAYER_MAX_HEALTH * FOOD_HEAL_FRACTION))
+                food.removed = True
+        self.food = [food for food in self.food if not food.removed]
+
+        # The game over screen appears once the soldier's death animation has played.
+        if self.player.death_finished:
+            self.scene = GAME_OVER
 
     def run(self):
         dt = 0.0

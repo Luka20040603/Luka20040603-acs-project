@@ -125,6 +125,7 @@ LEVEL_1_PATHS = (
 
 # Every playable level, in the order shown on the level select screen.
 LEVELS = (
+    # Optional "ponds": (column, row, width, height) in tiles, on grass with no decor on them.
     {"name": "Level 1", "map": LEVEL_1_MAP, "decor": LEVEL_1_DECOR, "paths": LEVEL_1_PATHS},
 )
 
@@ -246,6 +247,61 @@ def decor_placement_blockers(decor):
     return rects
 
 
+# Ponds: the shore comes from Water_Tile.png (its 3 x 3 pond in rows 0-2), with the water
+# recoloured to the dark water of the corruption pack, whose moving ripples are drawn on top.
+WATER_TILE_FILE = "Water_Tile.png"
+SHORE_WATER_COLOR = (0, 149, 233)  # water colours in Water_Tile.png ...
+SHORE_RIM_COLOR = (0, 109, 168)
+POND_WATER_COLOR = (52, 54, 74)  # ... and what they become (the corruption pack's water)
+POND_RIM_COLOR = (38, 40, 58)
+RIPPLE_FILE = os.path.join(MAP_DIR, "Corruption Tiles", "water_detilazation.png")
+RIPPLE_FRAME_HEIGHT = 208  # the sheet holds 6 animation frames stacked vertically
+RIPPLE_FRAMES = 6
+RIPPLE_FRAME_TIME = 0.15  # seconds per frame (as in the pack's Tiled map)
+RIPPLE_OFFSET = (16, 142)  # which part of a frame shows in the pond (an evenly rippled area)
+POND_COLLIDER_INSET = 4  # map pixels of shore you can walk on
+PATH_EDGE_MARGIN = 10  # the path edge tiles are grass for their outer 8-10 map pixels
+
+
+def pond_rect(pond):
+    column, row, width, height = pond
+    return pygame.Rect(column * TILE_SIZE, row * TILE_SIZE, width * TILE_SIZE, height * TILE_SIZE)
+
+
+def draw_pond(ground, pond):
+    """Draw a pond's shore and dark water onto the ground; return the mask of its water pixels."""
+    sheet = pygame.image.load(os.path.join(MAP_TILES_DIR, WATER_TILE_FILE)).convert_alpha()
+    column, row, width, height = pond
+    for y in range(height):
+        for x in range(width):
+            sheet_column = 0 if x == 0 else 2 if x == width - 1 else 1
+            sheet_row = 0 if y == 0 else 2 if y == height - 1 else 1
+            tile = sheet.subsurface((sheet_column * TILE_SIZE, sheet_row * TILE_SIZE, TILE_SIZE, TILE_SIZE))
+            ground.blit(tile, ((column + x) * TILE_SIZE, (row + y) * TILE_SIZE))
+    area = ground.subsurface(pond_rect(pond))
+    water = pygame.mask.from_threshold(area, SHORE_WATER_COLOR, (1, 1, 1, 255))
+    pixels = pygame.PixelArray(area)
+    pixels.replace(SHORE_WATER_COLOR, POND_WATER_COLOR)
+    pixels.replace(SHORE_RIM_COLOR, POND_RIM_COLOR)
+    del pixels
+    return water
+
+
+def pond_ripple_frames(pond, water):
+    """The pond's ripple animation: one image per frame, the size of the pond, clipped to its water."""
+    sheet = pygame.image.load(RIPPLE_FILE).convert_alpha()
+    size = pond_rect(pond).size
+    clip = water.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+    frames = []
+    for index in range(RIPPLE_FRAMES):
+        frame = pygame.Surface(size, pygame.SRCALPHA)
+        offset_x, offset_y = RIPPLE_OFFSET
+        frame.blit(sheet, (-offset_x, -offset_y - index * RIPPLE_FRAME_HEIGHT))
+        frame.blit(clip, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        frames.append(frame)
+    return frames
+
+
 def draw_ground(level_map):
     """Draw the grass and path tiles of a map at native size."""
     columns, rows = len(level_map[0]), len(level_map)
@@ -269,12 +325,17 @@ class LevelView:
     so they can be depth-sorted with moving objects each frame.
     """
 
-    def __init__(self, level_map, decor, screen_size):
+    def __init__(self, level_map, decor, screen_size, ponds=()):
         ground = draw_ground(level_map)
+        native_ripples = [(pond_rect(pond), pond_ripple_frames(pond, draw_pond(ground, pond))) for pond in ponds]
         self.map_rect = ground.get_rect()  # map bounds in native pixels
         self.level_map = level_map
-        self.colliders = decor_colliders(decor)
-        self.placement_blockers = decor_placement_blockers(decor)
+        # Ponds block walking (except a strip of shore) and tower placement.
+        pond_rects = [pond_rect(pond) for pond in ponds]
+        self.colliders = decor_colliders(decor) + [rect.inflate(-2 * POND_COLLIDER_INSET, -2 * POND_COLLIDER_INSET) for rect in pond_rects]
+        self.placement_blockers = decor_placement_blockers(decor) + pond_rects
+        sprites = load_decor_sprites()
+        self.decor_rects = [sprites[name].get_bounding_rect().move(column * TILE_SIZE, row * TILE_SIZE) for name, column, row in decor]
 
         screen_width, screen_height = screen_size
         self.scale = min(screen_width / ground.get_width(), screen_height / ground.get_height())
@@ -293,6 +354,24 @@ class LevelView:
             screen_pos = self.to_screen(column * TILE_SIZE, row * TILE_SIZE)
             self.decor.append((decor_base_y(name, row, sprite), scaled_sprites[name], screen_pos))
 
+        self.ripples = []  # (screen position, scaled frames) per pond
+        for rect, frames in native_ripples:
+            scaled_size = (round(rect.width * self.scale), round(rect.height * self.scale))
+            self.ripples.append((self.to_screen(*rect.topleft), [pygame.transform.scale(f, scaled_size) for f in frames]))
+
+    def is_clear_path(self, rect, margin=PATH_EDGE_MARGIN):
+        """True if a map-pixel rect lies inside the map, entirely on path tiles (keeping `margin`
+        pixels away from non-path tiles, whose grass border is drawn on the path's edge tiles),
+        and touches no decor."""
+        if not self.map_rect.contains(rect):
+            return False
+        rect = rect.inflate(2 * margin, 2 * margin)
+        for row in range(rect.top // TILE_SIZE, (rect.bottom - 1) // TILE_SIZE + 1):
+            for column in range(rect.left // TILE_SIZE, (rect.right - 1) // TILE_SIZE + 1):
+                if not is_path(self.level_map, column, row):
+                    return False
+        return rect.collidelist(self.decor_rects) == -1
+
     def to_screen(self, x, y):
         """Convert a map position (native pixels) to a screen position."""
         return (self.topleft[0] + round(x * self.scale), self.topleft[1] + round(y * self.scale))
@@ -304,6 +383,9 @@ class LevelView:
         Actors need a `base_y` attribute; actors and overlays need `draw(screen, view)`.
         """
         screen.blit(self.ground, self.topleft)
+        ripple_frame = int(pygame.time.get_ticks() / 1000 / RIPPLE_FRAME_TIME) % RIPPLE_FRAMES
+        for position, frames in self.ripples:
+            screen.blit(frames[ripple_frame], position)
         # Clip to the map so enemies walking in from off-screen never draw over the letterbox.
         previous_clip = screen.get_clip()
         screen.set_clip(pygame.Rect(self.topleft, self.ground.get_size()))

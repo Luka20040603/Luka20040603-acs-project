@@ -1,5 +1,4 @@
-"""Projectiles: the soldier's arrows, a small pixel-art arrow (brown shaft, steel tip)
-that plays the tower pack's impact smoke when it hits."""
+"""Projectiles: the soldier's arrows, which play the tower pack's impact smoke when they hit."""
 
 import functools
 import math
@@ -12,25 +11,11 @@ from animation import angle_toward, rotated
 ARROW_SPEED = 160  # map pixels per second (10 tiles per second)
 ARROW_DAMAGE = 3  # 5 arrows kill an enemy with 15 health
 
-# The arrow, pointing up, one character per map pixel (" " = transparent).
-ARROW_PIXELS = (
-    " T ",
-    "TtT",
-    " t ",
-    " B ",
-    " B ",
-    " B ",
-    " B ",
-    " B ",
-    "FBF",
-    "F F",
-)
-ARROW_COLORS = {
-    "T": (205, 215, 225),  # steel tip
-    "t": (120, 130, 145),  # steel, shaded
-    "B": (125, 80, 45),  # wooden shaft
-    "F": (225, 220, 205),  # fletching
-}
+ARROW_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Player", "Soldier", "Arrow(projectile)",
+    "Arrow01(32x32).png",
+)  # points right
+ARROW_SCALE = 0.6  # drawn smaller than the soldier's pixel scale (19 x 7 image -> about 11 x 4 map pixels)
 
 # Impact smoke shared with the crossbow tower's bolts (64 x 64 frames, drawn at half size
 # like the rest of the tower pack).
@@ -44,21 +29,19 @@ IMPACT_FPS = 12
 IMPACT_SCALE = 0.5
 
 
-def build_arrow_image():
-    width, height = len(ARROW_PIXELS[0]), len(ARROW_PIXELS)
-    image = pygame.Surface((width, height), pygame.SRCALPHA)
-    for y, row in enumerate(ARROW_PIXELS):
-        for x, char in enumerate(row):
-            if char != " ":
-                image.set_at((x, y), ARROW_COLORS[char])
-    return image
+def load_arrow_image():
+    """The soldier's arrow, cropped and turned to point up (like every rotated sprite)."""
+    image = pygame.image.load(ARROW_FILE).convert_alpha()
+    image = image.subsurface(image.get_bounding_rect()).copy()
+    return pygame.transform.rotate(image, 90)
 
 
 @functools.lru_cache(maxsize=4)
 def arrow_images(view_scale):
     """The arrow and the impact frames, scaled for a level view scale (cached)."""
-    arrow = build_arrow_image()
-    arrow = pygame.transform.scale(arrow, (round(arrow.get_width() * view_scale), round(arrow.get_height() * view_scale)))
+    arrow = load_arrow_image()
+    arrow_scale = view_scale * ARROW_SCALE
+    arrow = pygame.transform.scale(arrow, (round(arrow.get_width() * arrow_scale), round(arrow.get_height() * arrow_scale)))
     sheet = pygame.image.load(IMPACT_FILE).convert_alpha()
     size = round(IMPACT_FRAME_SIZE * view_scale * IMPACT_SCALE)
     impact = [

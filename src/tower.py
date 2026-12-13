@@ -5,7 +5,7 @@ import os
 
 import pygame
 
-from animation import angle_toward, rotated
+from animation import angle_toward, rotate_offset, rotated
 from level import PATH, TILE_SIZE
 from projectile import ARROW_DAMAGE
 
@@ -13,26 +13,32 @@ TOWER_PACK_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Foozle_2DS0017_Spire_TowerPack_1"
 )
 _WEAPONS_DIR = os.path.join("Towers Weapons", "Tower 01", "Spritesheets")
+CUSTOM_TOWERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Custom")
 
-# Tower types. Only the first tower of the pack is used for now (base level I and its
-# level 1 weapon). Sheets are horizontal strips of equal frames; sprites point up.
+# Tower types. Sheets are horizontal strips of equal frames; sprites point up.
+# The base (generated with PixelLab), weapon and projectile (drawn pixel by pixel) are at map
+# pixel size (1 image pixel = 1 map pixel); the impact is the tower pack's, drawn at impact_scale.
 TOWER_TYPES = {
     "ballista": {
-        "base_file": os.path.join("Towers bases", "PNGs", "Tower 01.png"),
-        "base_area": (0, 0, 64, 128),  # level I of the base sheet
-        "weapon_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Level 01 - Weapon.png"),
-        "weapon_frame": (96, 96),
+        "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Base.png"),
+        # Frame 0 is the loaded crossbow at rest, then (like the pack's crossbow) the shot,
+        # the arms settling and the string being pulled back. The frames have no bolt: the
+        # projectile sprite is drawn on the crossbow while it is loaded and flies from there.
+        "weapon_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Weapon.png"),
+        "weapon_frame": (32, 32),
         "weapon_fps": 12,
         "weapon_release_frame": 1,  # the frame where the bolt leaves the crossbow
-        "projectile_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Level 01 - Projectile.png"),
-        "projectile_frame": (8, 40),
+        "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Bolt.png"),
+        "projectile_frame": (6, 20),
+        "projectile_rest": (0, -4),  # bolt centre on the loaded weapon, from the pivot (weapon pixels, pointing up)
         "projectile_fps": 12,
         "impact_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Weapon - Impact.png"),
         "impact_frame": (64, 64),
         "impact_frames": 5,  # the sheet's 6th frame is empty
         "impact_fps": 12,
-        "platform": (32, 55),  # centre of the round platform on top of the base (base pixels)
-        "weapon_pivot": (48, 62),  # point of the weapon placed on the platform (weapon pixels)
+        "impact_scale": 0.5,  # the pack is drawn at half size to fit the 16 px tile grid
+        "platform": (16, 12),  # centre of the round platform on top of the base (base pixels)
+        "weapon_pivot": (16, 16),  # point of the weapon placed on the platform (weapon pixels)
         "cost": 5,
         "range": 64,  # map pixels from the weapon to the enemy (4 tiles)
         "fire_interval": 1.0,  # seconds between shots
@@ -41,7 +47,6 @@ TOWER_TYPES = {
     },
 }
 
-TOWER_SPRITE_SCALE = 0.5  # the pack is drawn at half size to fit the 16 px tile grid
 FOOTPRINT_TILES = (2, 2)  # tiles a tower occupies (columns, rows)
 
 PLACEMENT_ALPHA = 150  # transparency of the tower while it is being placed
@@ -99,21 +104,31 @@ class TowerSprite:
 
     def __init__(self, tower_type):
         self.tower_type = tower_type
-        base = load_image(tower_type["base_file"]).subsurface(tower_type["base_area"])
+        base = load_image(tower_type["base_file"])
         weapon_frames = split_strip(load_image(tower_type["weapon_file"]), tower_type["weapon_frame"])
         platform_x, platform_y = tower_type["platform"]
         pivot_x, pivot_y = tower_type["weapon_pivot"]
 
-        combined = pygame.Surface(base.get_size(), pygame.SRCALPHA)
-        combined.blit(base, (0, 0))
-        combined.blit(weapon_frames[0], (platform_x - pivot_x, platform_y - pivot_y))
+        # Base and resting weapon together, on a canvas big enough for both (the weapon may
+        # reach above the base), then cropped. Everything is in map pixels.
+        base_rect = base.get_rect()
+        weapon_rect = weapon_frames[0].get_rect(topleft=(platform_x - pivot_x, platform_y - pivot_y))
+        canvas = base_rect.union(weapon_rect)  # the bolt lies inside the weapon frame
+        combined = pygame.Surface(canvas.size, pygame.SRCALPHA)
+        combined.blit(base, (-canvas.x, -canvas.y))
+        combined.blit(weapon_frames[0], (weapon_rect.x - canvas.x, weapon_rect.y - canvas.y))
+        projectile = load_image(tower_type["projectile_file"])
+        rest_x, rest_y = tower_type["projectile_rest"]
+        bolt_rect = projectile.get_rect(center=(platform_x + rest_x - canvas.x, platform_y + rest_y - canvas.y))
+        combined.blit(projectile, bolt_rect)
         crop = combined.get_bounding_rect()
         self.native_image = combined.subsurface(crop).copy()
         self.native_base = pygame.Surface(crop.size, pygame.SRCALPHA)
-        self.native_base.blit(base, (-crop.x, -crop.y))
+        self.native_base.blit(base, (-canvas.x - crop.x, -canvas.y - crop.y))
         # Base bottom centre (sits on the footprint's bottom centre) and the weapon pivot.
-        self.native_anchor = (crop.width / 2, crop.height)
-        self.native_platform = (platform_x - crop.x, platform_y - crop.y)
+        base_bottom = base.get_bounding_rect().bottom - canvas.y - crop.y
+        self.native_anchor = (crop.width / 2, base_bottom)
+        self.native_platform = (platform_x - canvas.x - crop.x, platform_y - canvas.y - crop.y)
 
         self.native_weapon_frames = [centred_on_pivot(frame, tower_type["weapon_pivot"]) for frame in weapon_frames]
         self.native_projectile_frames = split_strip(
@@ -124,8 +139,7 @@ class TowerSprite:
         )
         self.scale = None
 
-    def set_scale(self, view_scale):
-        scale = view_scale * TOWER_SPRITE_SCALE
+    def set_scale(self, scale):
         if scale == self.scale:
             return
         self.scale = scale
@@ -136,13 +150,14 @@ class TowerSprite:
         self.invalid_preview = tinted(self.image, INVALID_TINT, PLACEMENT_ALPHA)
         self.weapon_frames = [scale_image(frame, scale) for frame in self.native_weapon_frames]
         self.projectile_frames = [scale_image(frame, scale) for frame in self.native_projectile_frames]
-        self.impact_frames = [scale_image(frame, scale) for frame in self.native_impact_frames]
+        impact_scale = scale * self.tower_type["impact_scale"]
+        self.impact_frames = [scale_image(frame, impact_scale) for frame in self.native_impact_frames]
 
     def weapon_position(self, footprint):
         """Map-pixel position of the weapon pivot of a tower standing on `footprint`."""
         return (
-            footprint.centerx + (self.native_platform[0] - self.native_anchor[0]) * TOWER_SPRITE_SCALE,
-            footprint.bottom + (self.native_platform[1] - self.native_anchor[1]) * TOWER_SPRITE_SCALE,
+            footprint.centerx + self.native_platform[0] - self.native_anchor[0],
+            footprint.bottom + self.native_platform[1] - self.native_anchor[1],
         )
 
     def draw(self, screen, view, footprint, image=None):
@@ -207,6 +222,15 @@ class Tower:
                 best, best_distance = enemy, distance
         return best
 
+    def loaded_bolt_position(self):
+        """Map-pixel centre of the bolt lying on the weapon, turned with the weapon."""
+        dx, dy = rotate_offset(*self.tower_type["projectile_rest"], self.angle)
+        return self.weapon_x + dx, self.weapon_y + dy
+
+    def loaded(self):
+        """True while the bolt lies on the weapon: at rest, or firing before the release frame."""
+        return not self.firing or not self.bolt_released
+
     def aim_at(self, enemy):
         self.angle = angle_toward(enemy.x - self.weapon_x, enemy.body_y - self.weapon_y)
 
@@ -229,7 +253,8 @@ class Tower:
         if not self.bolt_released and frame >= self.tower_type["weapon_release_frame"]:
             self.bolt_released = True
             if self.target.targetable:
-                projectiles.append(Bolt(self.sprite, (self.weapon_x, self.weapon_y), self.target))
+                # The bolt that lay on the crossbow flies off from the same spot and angle.
+                projectiles.append(Bolt(self.sprite, self.loaded_bolt_position(), self.target, self.angle))
         if frame >= len(self.sprite.weapon_frames):
             self.firing = False
 
@@ -240,6 +265,9 @@ class Tower:
             frame = min(int(self.animation_time * self.tower_type["weapon_fps"]), len(self.sprite.weapon_frames) - 1)
         weapon = rotated(self.sprite.weapon_frames[frame], self.angle)
         screen.blit(weapon, weapon.get_rect(center=view.to_screen(self.weapon_x, self.weapon_y)))
+        if self.loaded():
+            bolt = rotated(self.sprite.projectile_frames[0], self.angle)
+            screen.blit(bolt, bolt.get_rect(center=view.to_screen(*self.loaded_bolt_position())))
 
 
 class Bolt:
@@ -247,12 +275,12 @@ class Bolt:
     tower's damage on arrival and then plays the impact animation where it hit.
     It disappears if the target dies before it arrives."""
 
-    def __init__(self, sprite, position, target):
+    def __init__(self, sprite, position, target, angle):
         self.sprite = sprite
         self.tower_type = sprite.tower_type
         self.x, self.y = position
         self.target = target
-        self.angle = angle_toward(target.x - self.x, target.body_y - self.y)
+        self.angle = angle  # starts as the weapon's angle, then turns toward the target
         self.time = 0.0
         self.impact = False  # True once it has hit and is playing the impact animation
         self.removed = False

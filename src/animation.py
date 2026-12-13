@@ -90,6 +90,13 @@ def _rotated(image, step):
     return pygame.transform.rotate(image, step * 360 / ROTATION_STEPS)
 
 
+def rotate_offset(dx, dy, angle):
+    """An offset (map or screen pixels, y down) turned like `rotated` turns a sprite."""
+    radians = math.radians(round(angle * ROTATION_STEPS / 360) * 360 / ROTATION_STEPS)
+    cos, sin = math.cos(radians), math.sin(radians)
+    return dx * cos + dy * sin, -dx * sin + dy * cos
+
+
 def rotated(image, angle):
     """The image rotated about its centre, rounded to one of ROTATION_STEPS directions (cached)."""
     return _rotated(image, round(angle * ROTATION_STEPS / 360) % ROTATION_STEPS)
