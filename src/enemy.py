@@ -31,8 +31,8 @@ ENEMY_ANIMATION_FILES = {"walk": "Walk", "idle": "Idle", "attack": "Attack01", "
 
 ENEMY_SPEED = 32  # map pixels per second (2 tiles per second)
 ENEMY_ATTACK_RANGE = 18  # map pixels between feet; the enemy stops and attacks the player this close
-ENEMY_HEALTH = 15  # 3 sword hits (5 damage) or 5 arrows (3 damage)
-ENEMY_DAMAGE = 1  # player health lost per enemy hit (1/6 of the player's health)
+ENEMY_HEALTH = 100  # 4 hits of 25 (sword, arrow or tower bolt)
+ENEMY_DAMAGE = 25  # player health lost per enemy hit (a quarter of the player's health)
 ENEMY_HIT_REACH = ENEMY_ATTACK_RANGE + 8  # the hit still lands if the player stepped back a bit
 # After each attack the enemy stands idle this long before it can attack (or walk) again,
 # so the soldier can recover from his hurt animation and land his next sword hit.
@@ -72,7 +72,6 @@ class Enemy:
         self.health = ENEMY_HEALTH
         self.removed = False  # set when it has left the map or finished dying
         self.died = False  # removed because its death animation finished (not by leaving the map)
-        self.coin_awarded = False  # the player gets one coin per kill
         self.attack_hit_done = False  # the current attack has reached its hit frame
 
     @property

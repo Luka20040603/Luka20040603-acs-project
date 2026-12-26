@@ -10,7 +10,9 @@ import random
 import pygame
 
 from enemy import EnemySpawner, load_enemy_sheets
-from food import FOOD_HEAL_FRACTION, FoodSprites, maybe_drop_food
+from coin import Coin, CoinSprites
+from food import FOOD_HEAL, FoodSprites, maybe_drop_food
+from marker import MARKER_COVER_FRACTION, PlayerMarker, covered_fraction
 from level import LEVELS, LevelView, path_to_map_pixels
 from hud import CoinCounter, HealthBar, TowerBar
 from player import PLAYER_MAX_HEALTH, Player
@@ -255,6 +257,8 @@ class Game:
         self.placing_tower = None  # tower type being placed, in the PLACING scene
         self.food = []
         self.food_sprites = None
+        self.dropped_coins = []
+        self.coin_sprites = None
         self.rng = random.Random()
         # Tower images are loaded once; they only need rescaling when the window changes.
         self.tower_sprites = None
@@ -304,6 +308,7 @@ class Game:
         self.level_view = LevelView(level["map"], level["decor"], self.screen.get_size(), level.get("ponds", ()))
         if self.player:
             self.player.set_scale(self.level_view.scale)
+            self.player_marker.set_scale(self.level_view.scale)
         for sheet in self.enemy_sheets.values():
             sheet.set_scale(self.level_view.scale)
         if self.tower_sprites is None:
@@ -313,6 +318,9 @@ class Game:
         if self.food_sprites is None:
             self.food_sprites = FoodSprites()
         self.food_sprites.set_scale(self.level_view.scale)
+        if self.coin_sprites is None:
+            self.coin_sprites = CoinSprites()
+        self.coin_sprites.set_scale(self.level_view.scale)
         costs = {name: tower_type["cost"] for name, tower_type in TOWER_TYPES.items()}
         self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, self.level_view.scale)
         self.health_bar = HealthBar(self.screen.get_rect(), self.level_view.scale)
@@ -325,6 +333,8 @@ class Game:
         self.build_current_level()
         self.player = Player(self.level_view.map_rect.center)
         self.player.set_scale(self.level_view.scale)
+        self.player_marker = PlayerMarker(self.player)
+        self.player_marker.set_scale(self.level_view.scale)
 
         self.enemy_sheets = load_enemy_sheets()
         for sheet in self.enemy_sheets.values():
@@ -335,6 +345,7 @@ class Game:
         self.coins = 0
         self.placing_tower = None
         self.food = []
+        self.dropped_coins = []
         paths = [path_to_map_pixels(path) for path in LEVELS[index]["paths"]]
         self.spawner = EnemySpawner(self.enemy_sheets, paths)
         self.scene = LEVEL
@@ -495,11 +506,11 @@ class Game:
 
     def draw_level_background(self, dimmed):
         self.screen.fill(LEVEL_BACKGROUND_COLOR)
-        actors = [self.player, *self.enemies, *self.towers, *self.food]
+        actors = [self.player, *self.enemies, *self.towers, *self.food, *self.dropped_coins]
         if self.scene == PLACING:
             footprint, valid = self.placement_footprint()
             actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
-        self.level_view.draw(self.screen, actors, self.projectiles)
+        self.level_view.draw(self.screen, actors, [*self.projectiles, self.player_marker])
         self.tower_bar.draw(self.screen, self.coins)
         self.health_bar.draw(self.screen, self.player.health, PLAYER_MAX_HEALTH)
         self.coin_counter.draw(self.screen, self.coins)
@@ -543,13 +554,10 @@ class Game:
             projectile.update(dt)
         for enemy in self.enemies:
             enemy.update(dt, self.player)
-        for enemy in self.enemies:
-            if enemy.state == "death" and not enemy.coin_awarded:
-                enemy.coin_awarded = True
-                self.coins += 1
         self.projectiles = [projectile for projectile in self.projectiles if not projectile.removed]
         for enemy in self.enemies:
             if enemy.died:
+                self.dropped_coins.append(Coin(self.coin_sprites, (enemy.x, enemy.y), self.level_view, self.rng))
                 food = maybe_drop_food(
                     self.food_sprites, (enemy.x, enemy.y), self.level_view, self.food, self.rng
                 )
@@ -561,13 +569,33 @@ class Game:
         for food in self.food:
             food.update(dt)
             if not food.removed and not self.player.dead and food.rect.colliderect(feet):
-                self.player.heal(round(PLAYER_MAX_HEALTH * FOOD_HEAL_FRACTION))
+                self.player.heal(FOOD_HEAL)
                 food.removed = True
         self.food = [food for food in self.food if not food.removed]
+        for coin in self.dropped_coins:
+            coin.update(dt)
+            if coin.landed and not coin.removed and not self.player.dead and coin.rect.colliderect(feet):
+                self.coins += 1
+                coin.removed = True
+        self.dropped_coins = [coin for coin in self.dropped_coins if not coin.removed]
+
+        self.player_marker.update(dt, self.player_hidden())
 
         # The game over screen appears once the soldier's death animation has played.
         if self.player.death_finished:
             self.scene = GAME_OVER
+
+    def player_hidden(self):
+        """True if at least MARKER_COVER_FRACTION of the soldier is covered by decor or towers
+        drawn in front of him (later in the level's depth order: decor below his feet, towers
+        at or below)."""
+        view = self.level_view
+        occluders = [(sprite, position) for base_y, sprite, position in view.decor if base_y > self.player.base_y]
+        for tower in self.towers:
+            if tower.base_y >= self.player.base_y:
+                occluders += tower.images(view)
+        frame, topleft = self.player.screen_image(view)
+        return covered_fraction(frame, topleft, occluders) >= MARKER_COVER_FRACTION
 
     def run(self):
         dt = 0.0

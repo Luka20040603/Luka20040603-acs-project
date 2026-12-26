@@ -15,35 +15,81 @@ TOWER_PACK_DIR = os.path.join(
 _WEAPONS_DIR = os.path.join("Towers Weapons", "Tower 01", "Spritesheets")
 CUSTOM_TOWERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Custom")
 
-# Tower types. Sheets are horizontal strips of equal frames; sprites point up.
-# The base (generated with PixelLab), weapon and projectile (drawn pixel by pixel) are at map
-# pixel size (1 image pixel = 1 map pixel); the impact is the tower pack's, drawn at impact_scale.
+# Tower types. Sheets are horizontal strips of equal frames; sprites point up. Bases, weapons
+# and projectiles are at map pixel size (1 image pixel = 1 map pixel; projectiles are drawn at
+# projectile_scale); the impact is the tower pack's, drawn at impact_scale.
+# Ballista: the cannon's base, crossbow and bolt drawn pixel by pixel.
+# Cannon: generated with PixelLab after Inspiration/Tower 2 inspiration image.png; the base
+# started from tower 1's base so the two match. The firing frames are the cannon recoiling
+# along its barrel.
 TOWER_TYPES = {
     "ballista": {
-        "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Base.png"),
+        "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Base.png"),  # same base as the cannon
         # Frame 0 is the loaded crossbow at rest, then (like the pack's crossbow) the shot,
-        # the arms settling and the string being pulled back. The frames have no bolt: the
-        # projectile sprite is drawn on the crossbow while it is loaded and flies from there.
+        # the arms settling and, in the last reload_frames, the string being slowly pulled
+        # back. The frames have no bolt: the projectile sprite is drawn on the crossbow while
+        # it is loaded and flies from there.
         "weapon_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Weapon.png"),
         "weapon_frame": (32, 32),
-        "weapon_fps": 12,
+        "weapon_fps": 12,  # loaded, shot and arms settling
+        "reload_frames": 9,
+        "reload_time": 2.4,  # seconds to pull the string back (the reload frames)
         "weapon_release_frame": 1,  # the frame where the bolt leaves the crossbow
         "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Bolt.png"),
         "projectile_frame": (6, 20),
-        "projectile_rest": (0, -4),  # bolt centre on the loaded weapon, from the pivot (weapon pixels, pointing up)
+        # Where the projectile starts, from the pivot (weapon pixels, pointing up); with
+        # projectile_shown_loaded it is also drawn there on the weapon until it is fired.
+        "projectile_rest": (0, -5),
+        "projectile_shown_loaded": True,
+        "projectile_scale": 1,
         "projectile_fps": 12,
         "impact_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Weapon - Impact.png"),
         "impact_frame": (64, 64),
         "impact_frames": 5,  # the sheet's 6th frame is empty
         "impact_fps": 12,
         "impact_scale": 0.5,  # the pack is drawn at half size to fit the 16 px tile grid
-        "platform": (16, 12),  # centre of the round platform on top of the base (base pixels)
-        "weapon_pivot": (16, 16),  # point of the weapon placed on the platform (weapon pixels)
+        "platform": (16, 10),  # centre of the hollow top of the base (base pixels)
+        "weapon_pivot": (16, 17),  # middle of the crossbow, placed on the platform (weapon pixels)
+        "turn_speed": 180,  # turns smoothly like the cannon (see the cannon's entry)
+        "aim_tolerance": 5,
         "cost": 5,
         "range": 64,  # map pixels from the weapon to the enemy (4 tiles)
-        "fire_interval": 1.0,  # seconds between shots
+        "fire_interval": 3.0,  # seconds between shots (the whole animation takes about 2.8 s)
         "damage": ARROW_DAMAGE,  # same as the soldier's bow
         "projectile_speed": 160,  # map pixels per second, same as the soldier's arrows
+    },
+    "cannon": {
+        "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Base.png"),
+        # Frame 0 is the cannon at rest; it is pushed back 3 map pixels when it fires and
+        # slides back into place. Each frame holds the whole cannon; 36 px tall for the recoil.
+        "weapon_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Weapon.png"),
+        "weapon_frame": (32, 36),
+        "weapon_fps": 12,
+        "reload_frames": 0,
+        "reload_time": 0,
+        "weapon_release_frame": 1,  # the frame where the cannonball leaves the barrel
+        "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Ball.png"),
+        "projectile_frame": (10, 10),
+        "projectile_rest": (0, -16),  # the muzzle
+        "projectile_shown_loaded": False,
+        "projectile_scale": 0.6,  # 10 px ball -> 6 map pixels, the width of the barrel
+        "projectile_fps": 12,
+        "impact_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Weapon - Impact.png"),
+        "impact_frame": (64, 64),
+        "impact_frames": 5,
+        "impact_fps": 12,
+        "impact_scale": 0.5,
+        "platform": (16, 10),  # centre of the hollow top of the base (base pixels)
+        "weapon_pivot": (16, 19),  # middle of the cannon's carriage (weapon pixels, at rest)
+        # The cannon turns toward its target at turn_speed (degrees per second) instead of
+        # snapping, and fires once it points within aim_tolerance degrees of it.
+        "turn_speed": 180,
+        "aim_tolerance": 5,
+        "cost": 10,
+        "range": 64,
+        "fire_interval": 3.0,
+        "damage": 50,
+        "projectile_speed": 120,
     },
 }
 
@@ -117,10 +163,11 @@ class TowerSprite:
         combined = pygame.Surface(canvas.size, pygame.SRCALPHA)
         combined.blit(base, (-canvas.x, -canvas.y))
         combined.blit(weapon_frames[0], (weapon_rect.x - canvas.x, weapon_rect.y - canvas.y))
-        projectile = load_image(tower_type["projectile_file"])
-        rest_x, rest_y = tower_type["projectile_rest"]
-        bolt_rect = projectile.get_rect(center=(platform_x + rest_x - canvas.x, platform_y + rest_y - canvas.y))
-        combined.blit(projectile, bolt_rect)
+        if tower_type["projectile_shown_loaded"]:
+            projectile = load_image(tower_type["projectile_file"])
+            rest_x, rest_y = tower_type["projectile_rest"]
+            bolt_rect = projectile.get_rect(center=(platform_x + rest_x - canvas.x, platform_y + rest_y - canvas.y))
+            combined.blit(projectile, bolt_rect)
         crop = combined.get_bounding_rect()
         self.native_image = combined.subsurface(crop).copy()
         self.native_base = pygame.Surface(crop.size, pygame.SRCALPHA)
@@ -131,6 +178,11 @@ class TowerSprite:
         self.native_platform = (platform_x - canvas.x - crop.x, platform_y - canvas.y - crop.y)
 
         self.native_weapon_frames = [centred_on_pivot(frame, tower_type["weapon_pivot"]) for frame in weapon_frames]
+        # Seconds each weapon frame is shown while firing.
+        reload_frames = tower_type["reload_frames"]
+        self.weapon_frame_times = [1 / tower_type["weapon_fps"]] * (len(weapon_frames) - reload_frames)
+        if reload_frames:
+            self.weapon_frame_times += [tower_type["reload_time"] / reload_frames] * reload_frames
         self.native_projectile_frames = split_strip(
             load_image(tower_type["projectile_file"]), tower_type["projectile_frame"]
         )
@@ -149,7 +201,8 @@ class TowerSprite:
         self.valid_preview = tinted(self.image, VALID_TINT, PLACEMENT_ALPHA)
         self.invalid_preview = tinted(self.image, INVALID_TINT, PLACEMENT_ALPHA)
         self.weapon_frames = [scale_image(frame, scale) for frame in self.native_weapon_frames]
-        self.projectile_frames = [scale_image(frame, scale) for frame in self.native_projectile_frames]
+        projectile_scale = scale * self.tower_type["projectile_scale"]
+        self.projectile_frames = [scale_image(frame, projectile_scale) for frame in self.native_projectile_frames]
         impact_scale = scale * self.tower_type["impact_scale"]
         self.impact_frames = [scale_image(frame, impact_scale) for frame in self.native_impact_frames]
 
@@ -160,10 +213,14 @@ class TowerSprite:
             footprint.bottom + self.native_platform[1] - self.native_anchor[1],
         )
 
-    def draw(self, screen, view, footprint, image=None):
-        """Draw with the base's bottom centre on the footprint's bottom centre."""
+    def topleft(self, view, footprint):
+        """Screen position of the image's top-left, with the base's bottom centre on the
+        footprint's bottom centre."""
         screen_x, screen_y = view.to_screen(footprint.centerx, footprint.bottom)
-        screen.blit(image or self.image, (round(screen_x - self.anchor[0]), round(screen_y - self.anchor[1])))
+        return round(screen_x - self.anchor[0]), round(screen_y - self.anchor[1])
+
+    def draw(self, screen, view, footprint, image=None):
+        screen.blit(image or self.image, self.topleft(view, footprint))
 
 
 def footprint_at(column, row):
@@ -223,7 +280,8 @@ class Tower:
         return best
 
     def loaded_bolt_position(self):
-        """Map-pixel centre of the bolt lying on the weapon, turned with the weapon."""
+        """Map-pixel point where the projectile starts (the bolt lying on the crossbow, the
+        cannon's muzzle), turned with the weapon."""
         dx, dy = rotate_offset(*self.tower_type["projectile_rest"], self.angle)
         return self.weapon_x + dx, self.weapon_y + dy
 
@@ -231,43 +289,82 @@ class Tower:
         """True while the bolt lies on the weapon: at rest, or firing before the release frame."""
         return not self.firing or not self.bolt_released
 
-    def aim_at(self, enemy):
-        self.angle = angle_toward(enemy.x - self.weapon_x, enemy.body_y - self.weapon_y)
+    def aim_at(self, enemy, dt):
+        """Turn the weapon toward an enemy: at once, or by at most turn_speed * dt degrees if
+        the tower type has a turn_speed. Returns True once it points at the enemy (within
+        aim_tolerance)."""
+        desired = angle_toward(enemy.x - self.weapon_x, enemy.body_y - self.weapon_y)
+        turn_speed = self.tower_type.get("turn_speed")
+        if turn_speed is None:
+            self.angle = desired
+            return True
+        difference = (desired - self.angle + 180) % 360 - 180  # shortest way round, -180..180
+        step = turn_speed * dt
+        if abs(difference) <= step:
+            self.angle = desired
+        else:
+            self.angle = (self.angle + math.copysign(step, difference)) % 360
+        return abs((desired - self.angle + 180) % 360 - 180) <= self.tower_type["aim_tolerance"]
+
+    def start_firing(self):
+        self.firing = True
+        self.animation_time = 0.0
+        self.bolt_released = False
+        self.cooldown = self.tower_type["fire_interval"]
+
+    def weapon_frame(self):
+        """Index of the weapon frame shown at the current point of the firing animation,
+        or None once the animation is over."""
+        elapsed = self.animation_time
+        for index, duration in enumerate(self.sprite.weapon_frame_times):
+            if elapsed < duration:
+                return index
+            elapsed -= duration
+        return None
 
     def update(self, dt, enemies, projectiles):
         self.cooldown = max(0.0, self.cooldown - dt)
-        if not self.firing and self.cooldown == 0:
-            self.target = self.nearest_target(enemies)
-            if self.target:
-                self.firing = True
-                self.animation_time = 0.0
-                self.bolt_released = False
-                self.cooldown = self.tower_type["fire_interval"]
+        if not self.firing:
+            if self.tower_type.get("turn_speed") is None:
+                # Snaps to its target when it is ready to fire.
+                if self.cooldown == 0:
+                    self.target = self.nearest_target(enemies)
+                    if self.target:
+                        self.start_firing()
+            else:
+                # Keeps turning toward the nearest enemy and fires once it points at it.
+                self.target = self.nearest_target(enemies)
+                if self.target and self.aim_at(self.target, dt) and self.cooldown == 0:
+                    self.start_firing()
 
         if not self.firing:
             return
         self.animation_time += dt
         if self.target.targetable:
-            self.aim_at(self.target)
-        frame = int(self.animation_time * self.tower_type["weapon_fps"])
-        if not self.bolt_released and frame >= self.tower_type["weapon_release_frame"]:
+            self.aim_at(self.target, dt)
+        frame = self.weapon_frame()
+        if not self.bolt_released and (frame is None or frame >= self.tower_type["weapon_release_frame"]):
             self.bolt_released = True
             if self.target.targetable:
                 # The bolt that lay on the crossbow flies off from the same spot and angle.
                 projectiles.append(Bolt(self.sprite, self.loaded_bolt_position(), self.target, self.angle))
-        if frame >= len(self.sprite.weapon_frames):
+        if frame is None:
             self.firing = False
 
-    def draw(self, screen, view):
-        self.sprite.draw(screen, view, self.footprint, self.sprite.base)
-        frame = 0
-        if self.firing:
-            frame = min(int(self.animation_time * self.tower_type["weapon_fps"]), len(self.sprite.weapon_frames) - 1)
+    def images(self, view):
+        """The base, the weapon and (while loaded) the bolt, as (surface, screen top-left) pairs."""
+        images = [(self.sprite.base, self.sprite.topleft(view, self.footprint))]
+        frame = (self.weapon_frame() or 0) if self.firing else 0
         weapon = rotated(self.sprite.weapon_frames[frame], self.angle)
-        screen.blit(weapon, weapon.get_rect(center=view.to_screen(self.weapon_x, self.weapon_y)))
-        if self.loaded():
+        images.append((weapon, weapon.get_rect(center=view.to_screen(self.weapon_x, self.weapon_y)).topleft))
+        if self.loaded() and self.tower_type["projectile_shown_loaded"]:
             bolt = rotated(self.sprite.projectile_frames[0], self.angle)
-            screen.blit(bolt, bolt.get_rect(center=view.to_screen(*self.loaded_bolt_position())))
+            images.append((bolt, bolt.get_rect(center=view.to_screen(*self.loaded_bolt_position())).topleft))
+        return images
+
+    def draw(self, screen, view):
+        for image, topleft in self.images(view):
+            screen.blit(image, topleft)
 
 
 class Bolt:

@@ -38,17 +38,33 @@ class SpriteSheet:
         self.scale = None
         self.frames = {}
         self.anchor = {}
+        self.frame_times = {}  # name -> seconds per frame, for animations not played at a constant fps
+
+    def set_frame_times(self, name, times):
+        """Give each frame of an animation its own duration (seconds) instead of 1 / fps."""
+        assert len(times) == self.frame_count(name)
+        self.frame_times[name] = list(times)
 
     def frame_count(self, name):
         return len(self.native_frames[name])
 
     def duration(self, name):
         """Seconds one play-through of an animation takes."""
+        if name in self.frame_times:
+            return sum(self.frame_times[name])
         return self.frame_count(name) / self.fps[name]
 
     def frame_index(self, name, time, loop=True):
-        index = int(time * self.fps[name])
         count = self.frame_count(name)
+        if name in self.frame_times:
+            if loop:
+                time %= self.duration(name)
+            for index, frame_time in enumerate(self.frame_times[name]):
+                if time < frame_time:
+                    return index
+                time -= frame_time
+            return count - 1
+        index = int(time * self.fps[name])
         return index % count if loop else min(index, count - 1)
 
     def set_scale(self, scale):
@@ -69,12 +85,17 @@ class SpriteSheet:
         self.anchor[True] = (anchor_x * scale, anchor_y * scale)
         self.anchor[False] = ((self.width - anchor_x) * scale, anchor_y * scale)
 
-    def draw(self, screen, view, position, name, index, facing_right):
-        """Draw one frame with its feet at `position` (map pixels)."""
+    def placed_frame(self, view, position, name, index, facing_right):
+        """One frame and the screen position of its top-left with its feet at `position` (map pixels)."""
         frame = self.frames[(name, facing_right)][index]
         screen_x, screen_y = view.to_screen(*position)
         anchor_x, anchor_y = self.anchor[facing_right]
-        screen.blit(frame, (round(screen_x - anchor_x), round(screen_y - anchor_y)))
+        return frame, (round(screen_x - anchor_x), round(screen_y - anchor_y))
+
+    def draw(self, screen, view, position, name, index, facing_right):
+        """Draw one frame with its feet at `position` (map pixels)."""
+        frame, topleft = self.placed_frame(view, position, name, index, facing_right)
+        screen.blit(frame, topleft)
 
 
 ROTATION_STEPS = 32  # rotated sprites (tower weapons, bolts, arrows) are rounded to this many directions

@@ -23,14 +23,60 @@ ANIMATIONS = {
     "death": ("Soldier_Death.png", 8),
 }
 
-PLAYER_MAX_HEALTH = 6  # an enemy hit takes 1, so 6 hits end the game
+# While he moves during a sword swing or bow shot, the legs come from the walk animation:
+# combined frames take the walk frame's rows from LEGS_TOP down (legs and shadow) and draw the
+# attack frame over them without its own legs and shadow. The attack's legs are the pixels where
+# the standing legs are (the idle pose, also one pixel lower for the crouching frames) in a leg
+# colour; everything else there (the slash, bow and arrow) stays in front of the walking legs.
+LEGS_TOP = 51  # first leg row in a 100 x 100 frame
+WALKING_ATTACKS = ("sword", "bow")
+
+
+def walking_attack_frames(sheet, attack):
+    """Combined frames for `attack` while walking: index = attack frame * walk frames + walk frame."""
+    native = sheet.native_frames
+    standing = native["idle"][0]
+    width, height = standing.get_size()
+    legs_top = LEGS_TOP - (FRAME_ANCHOR[1] - sheet.native_anchor[1])  # in the cropped frames
+    shadow_color = tuple(standing.get_at((width // 2, height - 1 - (height - 1 - legs_top) // 3)))
+    shadow_colors = {shadow_color}
+    leg_colors = set()
+    for frame in native["idle"] + native["walk"]:
+        for x in range(width):
+            for y in range(legs_top, height):
+                color = tuple(frame.get_at((x, y)))
+                if color[3]:
+                    leg_colors.add(color)
+    legs = set()  # where the standing legs are, and one pixel lower
+    for x in range(width):
+        for y in range(legs_top, height):
+            color = tuple(standing.get_at((x, y)))
+            if color[3] and color not in shadow_colors:
+                legs.update(((x, y), (x, y + 1)))
+    frames = []
+    for attack_frame in native[attack]:
+        upper = attack_frame.copy()
+        for x in range(width):
+            for y in range(legs_top, height):
+                color = tuple(upper.get_at((x, y)))
+                if color[3] and (color in shadow_colors or ((x, y) in legs and color in leg_colors)):
+                    upper.set_at((x, y), (0, 0, 0, 0))
+        for walk_frame in native["walk"]:
+            frame = pygame.Surface((width, height), pygame.SRCALPHA)
+            frame.blit(walk_frame, (0, legs_top), (0, legs_top, width, height - legs_top))
+            frame.blit(upper, (0, 0))
+            frames.append(frame)
+    return frames
+
+
+PLAYER_MAX_HEALTH = 100  # an enemy hit takes 25, so 4 hits end the game
 
 PLAYER_SPEED = 64  # map pixels per second (4 tiles per second)
 FEET_SIZE = (10, 5)  # collision box at the soldier's feet, in map pixels
 
 # Sword: used on enemies within SWORD_RANGE (map pixels between feet).
 SWORD_RANGE = 22
-SWORD_DAMAGE = 5  # 3 hits kill an enemy with 15 health
+SWORD_DAMAGE = 25  # 4 hits kill an enemy with 100 health
 SWORD_HIT_FRAME = 3  # frame of the swing where the hit lands
 SWORD_REACH = SWORD_RANGE + 8  # the hit still lands if the target stepped back a bit
 # Pause after a sword swing before the soldier can attack again. After a hit it lasts
@@ -42,6 +88,9 @@ SWORD_COOLDOWN_MARGIN = 0.1
 # Bow: used on enemies farther than the sword reaches but within BOW_RANGE (3 tiles).
 BOW_RANGE = 48
 BOW_RELEASE_FRAME = 7  # frame of the bow animation where the arrow leaves
+# The draw (the frames before the release) is slowed down to BOW_DRAW_TIME seconds; the release
+# and follow-through keep the animation's fps. A whole shot takes 1.2 s (0.75 s at the original speed).
+BOW_DRAW_TIME = 1.2 - 2 / 12
 BOW_ARROW_OFFSET = (7, -9)  # where the arrow starts relative to the feet (facing right)
 
 
@@ -52,6 +101,15 @@ class Player:
         self.x, self.y = position
         self.facing_right = True
         self.sheet = SpriteSheet(SOLDIER_DIR, ANIMATIONS, FRAME_ANCHOR)
+        bow_frames, bow_fps = self.sheet.frame_count("bow"), self.sheet.fps["bow"]
+        for attack in WALKING_ATTACKS:
+            self.sheet.native_frames[attack + "_walking"] = walking_attack_frames(self.sheet, attack)
+        self.moving = False
+        self.walk_time = 0.0  # clock of the legs' walk cycle while attacking on the move
+        self.sheet.set_frame_times(
+            "bow",
+            [BOW_DRAW_TIME / BOW_RELEASE_FRAME] * BOW_RELEASE_FRAME + [1 / bow_fps] * (bow_frames - BOW_RELEASE_FRAME),
+        )
         self.animation = "idle"
         self.animation_time = 0.0
         self.attacking = False
@@ -182,6 +240,8 @@ class Player:
         dx = keys[pygame.K_d] - keys[pygame.K_a]
         dy = keys[pygame.K_s] - keys[pygame.K_w]
         moving = dx != 0 or dy != 0
+        self.moving = moving
+        self.walk_time = self.walk_time + dt if moving else 0.0
         if moving:
             length = math.hypot(dx, dy)  # same speed diagonally
             step = PLAYER_SPEED * dt / length
@@ -202,7 +262,7 @@ class Player:
             self.attacking = False
 
         if self.attacking:
-            frame = int(self.animation_time * self.sheet.fps[self.animation])
+            frame = self.sheet.frame_index(self.animation, self.animation_time, loop=False)
             impact_frame = SWORD_HIT_FRAME if self.animation == "sword" else BOW_RELEASE_FRAME
             if not self.attack_hit_done and frame >= impact_frame:
                 self.attack_hit_done = True
@@ -219,7 +279,18 @@ class Player:
             else:
                 self.set_animation("walk" if moving else "idle")
 
-    def draw(self, screen, view):
+    def screen_image(self, view):
+        """The current animation frame and the screen position of its top-left."""
         loop = self.animation not in ("hurt", "death")
         index = self.sheet.frame_index(self.animation, self.animation_time, loop=loop)
-        self.sheet.draw(screen, view, (self.x, self.y), self.animation, index, self.facing_right)
+        if self.attacking and self.moving and self.animation in WALKING_ATTACKS:
+            walk_frames = self.sheet.frame_count("walk")
+            walk_index = self.sheet.frame_index("walk", self.walk_time)
+            return self.sheet.placed_frame(
+                view, (self.x, self.y), self.animation + "_walking", index * walk_frames + walk_index, self.facing_right
+            )
+        return self.sheet.placed_frame(view, (self.x, self.y), self.animation, index, self.facing_right)
+
+    def draw(self, screen, view):
+        frame, topleft = self.screen_image(view)
+        screen.blit(frame, topleft)

@@ -9,7 +9,7 @@ FOOD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "asset
 FOOD_FILES = ("26. Cooked beef.png", "11. A slice of cheese.png", "27. Cooked beef.png", "17. Bread.png")
 
 FOOD_DROP_CHANCE = 0.10  # chance that a killed enemy drops food
-FOOD_HEAL_FRACTION = 1 / 3  # of the player's maximum health
+FOOD_HEAL = 50  # health points restored (up to the player's maximum)
 FOOD_LIFETIME = 10.0  # seconds before it starts blinking
 FOOD_BLINK_TIME = 3.0  # seconds of blinking before it disappears
 FOOD_BLINK_INTERVAL = 0.125  # seconds per blink phase (normal / white)

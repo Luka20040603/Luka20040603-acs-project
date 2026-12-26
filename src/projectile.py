@@ -9,7 +9,7 @@ import pygame
 from animation import angle_toward, rotated
 
 ARROW_SPEED = 160  # map pixels per second (10 tiles per second)
-ARROW_DAMAGE = 3  # 5 arrows kill an enemy with 15 health
+ARROW_DAMAGE = 25  # 4 arrows kill an enemy with 100 health
 
 ARROW_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Player", "Soldier", "Arrow(projectile)",
