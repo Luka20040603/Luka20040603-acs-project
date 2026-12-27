@@ -5,6 +5,8 @@ import random
 
 import pygame
 
+from animation import remember_scales
+
 FOOD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Food", "1x upscale")
 FOOD_FILES = ("26. Cooked beef.png", "11. A slice of cheese.png", "27. Cooked beef.png", "17. Bread.png")
 
@@ -32,6 +34,7 @@ class FoodSprites:
             self.native.append(image.subsurface(image.get_bounding_rect()).copy())
         self.scale = None
 
+    @remember_scales
     def set_scale(self, scale):
         if scale == self.scale:
             return

@@ -6,7 +6,9 @@ import os
 import pygame
 
 from animation import SpriteSheet
+from level import TILE_SIZE
 from projectile import Arrow
+from tower import GRID_CELL_TILES
 
 SOLDIER_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Player", "Soldier", "Soldier with shadows"
@@ -85,8 +87,10 @@ SWORD_REACH = SWORD_RANGE + 8  # the hit still lands if the target stepped back 
 SWORD_COOLDOWN = 0.5  # used when the swing missed
 SWORD_COOLDOWN_MARGIN = 0.1
 
-# Bow: used on enemies farther than the sword reaches but within BOW_RANGE (3 tiles).
-BOW_RANGE = 48
+# Bow: used when no enemy is in sword range, on enemies whose feet are in the soldier's grid
+# cell or one of the 8 cells around it (like the towers' range); of those, the right-most one
+# (the closest to leaving the map) is shot.
+BOW_RANGE_CELLS = 1
 BOW_RELEASE_FRAME = 7  # frame of the bow animation where the arrow leaves
 # The draw (the frames before the release) is slowed down to BOW_DRAW_TIME seconds; the release
 # and follow-through keep the animation's fps. A whole shot takes 1.2 s (0.75 s at the original speed).
@@ -159,12 +163,28 @@ class Player:
         in_range = [e for e in enemies if e.targetable and self.distance_to(e) <= max_range]
         return min(in_range, key=self.distance_to, default=None)
 
+    def bow_area(self):
+        """Map-pixel square the bow reaches: the grid cell the soldier stands in and
+        BOW_RANGE_CELLS cells around it."""
+        cell_width, cell_height = GRID_CELL_TILES[0] * TILE_SIZE, GRID_CELL_TILES[1] * TILE_SIZE
+        cell = pygame.Rect(int(self.x // cell_width) * cell_width, int(self.y // cell_height) * cell_height, cell_width, cell_height)
+        return cell.inflate(2 * BOW_RANGE_CELLS * cell_width, 2 * BOW_RANGE_CELLS * cell_height)
+
+    def bow_target(self, enemies):
+        """The right-most targetable enemy in the bow area (edges count as inside, as for towers)."""
+        area = self.bow_area()
+        in_area = [
+            enemy for enemy in enemies
+            if enemy.targetable and area.left <= enemy.x <= area.right and area.top <= enemy.y <= area.bottom
+        ]
+        return max(in_area, key=lambda enemy: (enemy.x, enemy.next_waypoint), default=None)
+
     def choose_attack(self, enemies):
         """Return (weapon, target): the sword if an enemy is close enough, else the bow, else None."""
         target = self.nearest_enemy_in_range(enemies, SWORD_RANGE)
         if target:
             return "sword", target
-        target = self.nearest_enemy_in_range(enemies, BOW_RANGE)
+        target = self.bow_target(enemies)
         if target:
             return "bow", target
         return None, None
@@ -220,11 +240,12 @@ class Player:
         self.animation = "hurt"
         self.animation_time = 0.0
 
-    def update(self, dt, keys, obstacles, bounds, enemies, projectiles):
+    def update(self, dt, keys, obstacles, bounds, enemies, projectiles, hold=False):
         """Move with WASD, attack the nearest enemy in range, and advance the animation.
 
-        While the hurt animation plays the soldier can't move or attack.
-        New arrows are appended to `projectiles`.
+        While the hurt animation plays the soldier can't move or attack. With `hold` (the view
+        is zoomed out) he stands still: no moving, and an attack in progress is dropped and no
+        new one starts. New arrows are appended to `projectiles`.
         """
         if self.dead:
             self.animation_time += dt
@@ -236,6 +257,15 @@ class Player:
             if self.animation_time < self.sheet.duration("hurt"):
                 return
             self.hurt = False
+
+        if hold:
+            self.attacking = False
+            self.moving = False
+            self.walk_time = 0.0
+            self.attack_cooldown = max(0.0, self.attack_cooldown - dt)
+            self.set_animation("idle")
+            self.animation_time += dt
+            return
 
         dx = keys[pygame.K_d] - keys[pygame.K_a]
         dy = keys[pygame.K_s] - keys[pygame.K_w]

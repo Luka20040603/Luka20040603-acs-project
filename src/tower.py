@@ -5,7 +5,7 @@ import os
 
 import pygame
 
-from animation import angle_toward, rotate_offset, rotated
+from animation import angle_toward, remember_scales, rotate_offset, rotated
 from level import PATH, TILE_SIZE
 from projectile import ARROW_DAMAGE
 
@@ -53,7 +53,9 @@ TOWER_TYPES = {
         "turn_speed": 180,  # turns smoothly like the cannon (see the cannon's entry)
         "aim_tolerance": 5,
         "cost": 5,
-        "range": 64,  # map pixels from the weapon to the enemy (4 tiles)
+        # Shoots enemies standing in its own grid cell or the cells around it (1 = the 8
+        # neighbouring cells, a 3 x 3-cell square).
+        "range_cells": 1,
         "fire_interval": 3.0,  # seconds between shots (the whole animation takes about 2.8 s)
         "damage": ARROW_DAMAGE,  # same as the soldier's bow
         "projectile_speed": 160,  # map pixels per second, same as the soldier's arrows
@@ -86,7 +88,7 @@ TOWER_TYPES = {
         "turn_speed": 180,
         "aim_tolerance": 5,
         "cost": 10,
-        "range": 64,
+        "range_cells": 1,
         "fire_interval": 3.0,
         "damage": 50,
         "projectile_speed": 120,
@@ -94,6 +96,11 @@ TOWER_TYPES = {
 }
 
 FOOTPRINT_TILES = (2, 2)  # tiles a tower occupies (columns, rows)
+# Towers are placed on a grid of cells the size of one footprint, aligned to the map's top-left
+# (level 1's 32 x 18 tiles make 16 x 9 cells). While placing, lines around buildable cells show.
+GRID_CELL_TILES = FOOTPRINT_TILES
+GRID_LINE_COLOR = (255, 255, 255)
+GRID_LINE_ALPHA = 90
 
 PLACEMENT_ALPHA = 150  # transparency of the tower while it is being placed
 VALID_TINT = (90, 255, 90)
@@ -191,6 +198,7 @@ class TowerSprite:
         )
         self.scale = None
 
+    @remember_scales
     def set_scale(self, scale):
         if scale == self.scale:
             return
@@ -230,11 +238,55 @@ def footprint_at(column, row):
 
 
 def footprint_under_mouse(view, mouse_pos):
-    """The footprint centred (snapped to tiles) under the mouse cursor."""
-    map_x = (mouse_pos[0] - view.topleft[0]) / view.scale
-    map_y = (mouse_pos[1] - view.topleft[1]) / view.scale
-    columns, rows = FOOTPRINT_TILES
-    return footprint_at(round(map_x / TILE_SIZE - columns / 2), round(map_y / TILE_SIZE - rows / 2))
+    """The footprint of the grid cell under the mouse cursor."""
+    map_x, map_y = view.to_map(mouse_pos)
+    columns, rows = GRID_CELL_TILES
+    return footprint_at(
+        math.floor(map_x / (TILE_SIZE * columns)) * columns, math.floor(map_y / (TILE_SIZE * rows)) * rows
+    )
+
+
+def grid_cells(map_rect):
+    """Footprint rects of every grid cell inside the map."""
+    columns, rows = GRID_CELL_TILES
+    for row in range(0, map_rect.height // TILE_SIZE - rows + 1, rows):
+        for column in range(0, map_rect.width // TILE_SIZE - columns + 1, columns):
+            yield footprint_at(column, row)
+
+
+def buildable_cells(view, towers):
+    """Grid cells a tower could be placed in: on grass and clear of decor, ponds and other towers.
+    (The player is left out: he moves, and only makes the cell he stands in invalid.)"""
+    blockers = view.placement_blockers + [tower.footprint for tower in towers]
+    return [cell for cell in grid_cells(view.map_rect) if can_place(cell, view.level_map, blockers, view.map_rect)]
+
+
+class GridOverlay:
+    """Translucent lines around the buildable grid cells, drawn on the ground while placing.
+    Only the cells in view are drawn, each frame, onto one screen-sized surface."""
+
+    def __init__(self, cells):
+        self.cells = cells
+        self.image = None
+
+    def draw(self, screen, view):
+        if self.image is None or self.image.get_size() != screen.get_size():
+            self.image = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            self.image.set_alpha(GRID_LINE_ALPHA)
+        image = self.image
+        image.fill((0, 0, 0, 0))
+        line = max(1, round(view.scale / 2))
+        for cell in self.cells:
+            left, top = view.to_screen(cell.left, cell.top)
+            right, bottom = view.to_screen(cell.right, cell.bottom)
+            if right < 0 or bottom < 0 or left > image.get_width() or top > image.get_height():
+                continue
+            # Lines are centred on the cell edges, so an edge shared by two cells is drawn once.
+            for x in (left, right):
+                pygame.draw.rect(image, GRID_LINE_COLOR, (x - line // 2, top - line // 2, line, bottom - top + line))
+            for y in (top, bottom):
+                pygame.draw.rect(image, GRID_LINE_COLOR, (left - line // 2, y - line // 2, right - left + line, line))
+        screen.blit(image, (0, 0))
 
 
 def can_place(footprint, level_map, blockers, map_rect):
@@ -269,13 +321,24 @@ class Tower:
     def base_y(self):
         return self.footprint.bottom
 
+    def range_area(self):
+        """Map-pixel square the tower shoots into: its cell and `range_cells` cells around it."""
+        cells = self.tower_type["range_cells"]
+        cell_width, cell_height = GRID_CELL_TILES[0] * TILE_SIZE, GRID_CELL_TILES[1] * TILE_SIZE
+        return self.footprint.inflate(2 * cells * cell_width, 2 * cells * cell_height)
+
     def nearest_target(self, enemies):
-        best, best_distance = None, self.tower_type["range"]
+        """The nearest targetable enemy whose feet are inside the range area."""
+        area = self.range_area()
+        best, best_distance = None, math.inf
         for enemy in enemies:
-            if not enemy.targetable:
+            # Edges count as inside: enemies walk on the line between a lane's two cells, so
+            # towers on both sides of the lane reach them.
+            inside = area.left <= enemy.x <= area.right and area.top <= enemy.y <= area.bottom
+            if not enemy.targetable or not inside:
                 continue
             distance = math.hypot(enemy.x - self.weapon_x, enemy.body_y - self.weapon_y)
-            if distance <= best_distance:
+            if distance < best_distance:
                 best, best_distance = enemy, distance
         return best
 

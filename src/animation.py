@@ -7,6 +7,33 @@ import os
 import pygame
 
 FRAME_SIZE = 100  # character animation strips are rows of 100 x 100 cells
+SCALE_CACHE_SIZE = 4  # scales remembered by @remember_scales (close-up and zoomed out, for two window sizes)
+
+
+def remember_scales(set_scale):
+    """Decorator for `set_scale(self, scale)` methods that build scaled images: the attributes a
+    scale built are kept, so switching back to it (zooming in and out) is instant. The method
+    must assign new objects (not change existing ones in place) and set `self.scale`."""
+
+    @functools.wraps(set_scale)
+    def wrapper(self, scale):
+        if scale == self.scale:
+            return
+        cache = self.__dict__.setdefault("_scale_cache", {})
+        if scale in cache:
+            self.__dict__.update(cache[scale])
+            return
+        before = dict(self.__dict__)
+        set_scale(self, scale)
+        cache[scale] = {
+            key: value
+            for key, value in self.__dict__.items()
+            if key != "_scale_cache" and (key not in before or before[key] is not value)
+        }
+        while len(cache) > SCALE_CACHE_SIZE:
+            del cache[next(iter(cache))]
+
+    return wrapper
 
 
 class SpriteSheet:
@@ -67,6 +94,7 @@ class SpriteSheet:
         index = int(time * self.fps[name])
         return index % count if loop else min(index, count - 1)
 
+    @remember_scales
     def set_scale(self, scale):
         """Scale every frame to the level's on-screen size, facing both ways."""
         if scale == self.scale:
@@ -82,8 +110,7 @@ class SpriteSheet:
             self.frames[(name, False)] = [pygame.transform.flip(f, True, False) for f in scaled]
 
         anchor_x, anchor_y = self.native_anchor
-        self.anchor[True] = (anchor_x * scale, anchor_y * scale)
-        self.anchor[False] = ((self.width - anchor_x) * scale, anchor_y * scale)
+        self.anchor = {True: (anchor_x * scale, anchor_y * scale), False: ((self.width - anchor_x) * scale, anchor_y * scale)}
 
     def placed_frame(self, view, position, name, index, facing_right):
         """One frame and the screen position of its top-left with its feet at `position` (map pixels)."""

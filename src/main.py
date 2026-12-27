@@ -12,11 +12,20 @@ import pygame
 from enemy import EnemySpawner, load_enemy_sheets
 from coin import Coin, CoinSprites
 from food import FOOD_HEAL, FoodSprites, maybe_drop_food
-from marker import MARKER_COVER_FRACTION, PlayerMarker, covered_fraction
-from level import LEVELS, LevelView, path_to_map_pixels
+from marker import MARKER_COVER_FRACTION, EnemyArrow, PlayerMarker, covered_fraction
+from level import LEVELS, TILE_SIZE, VIEW_ROWS, LevelView, path_to_map_pixels
 from hud import CoinCounter, HealthBar, TowerBar
 from player import PLAYER_MAX_HEALTH, Player
-from tower import TOWER_TYPES, PlacementPreview, Tower, TowerSprite, can_place, footprint_under_mouse
+from tower import (
+    TOWER_TYPES,
+    GridOverlay,
+    PlacementPreview,
+    Tower,
+    TowerSprite,
+    buildable_cells,
+    can_place,
+    footprint_under_mouse,
+)
 from settings import load_settings, save_settings
 from text import render_outlined_text
 
@@ -234,6 +243,9 @@ def draw_fps_counter(screen, font, fps):
     screen.blit(surface, surface.get_rect(topright=(screen.get_width() - FPS_COUNTER_MARGIN, FPS_COUNTER_MARGIN)))
 
 
+ZOOM_TIME = 0.4  # seconds to zoom between the close-up camera and the whole map
+HUD_REFERENCE_ROWS = VIEW_ROWS  # the HUD is sized as if the map were this many tiles tall
+
 class Game:
     """Owns the window, the settings and the current screen."""
 
@@ -255,10 +267,15 @@ class Game:
         self.towers = []
         self.coins = 0
         self.placing_tower = None  # tower type being placed, in the PLACING scene
+        self.grid_overlay = None  # lines around the buildable cells, shown while placing
         self.food = []
         self.food_sprites = None
         self.dropped_coins = []
         self.coin_sprites = None
+        # 0 = close-up camera, 1 = whole map. It eases toward 1 while Space is held (the soldier
+        # then holds still) or a tower is being placed, and back to 0 otherwise.
+        self.zoom = 0.0
+        self.zoom_buffer = None  # the overview drawn off screen, scaled up for in-between zooms
         self.rng = random.Random()
         # Tower images are loaded once; they only need rescaling when the window changes.
         self.tower_sprites = None
@@ -303,38 +320,81 @@ class Game:
         self.pause_overlay.fill(PAUSE_OVERLAY_COLOR)
 
     def build_current_level(self):
-        """Draw the current level's map, sized to the window."""
+        """Draw the current level's map, sized to the window: the close-up view that follows the
+        soldier and the zoomed-out view of the whole map (shown while Space is held)."""
         level = LEVELS[self.current_level]
-        self.level_view = LevelView(level["map"], level["decor"], self.screen.get_size(), level.get("ponds", ()))
-        if self.player:
-            self.player.set_scale(self.level_view.scale)
-            self.player_marker.set_scale(self.level_view.scale)
-        for sheet in self.enemy_sheets.values():
-            sheet.set_scale(self.level_view.scale)
+        args = (level["map"], level["decor"], self.screen.get_size(), level.get("ponds", ()))
+        self.close_view = LevelView(*args)
+        self.overview = LevelView(*args, view_rows=len(level["map"]))
         if self.tower_sprites is None:
             self.tower_sprites = {name: TowerSprite(tower_type) for name, tower_type in TOWER_TYPES.items()}
-        for sprite in self.tower_sprites.values():
-            sprite.set_scale(self.level_view.scale)
         if self.food_sprites is None:
             self.food_sprites = FoodSprites()
-        self.food_sprites.set_scale(self.level_view.scale)
         if self.coin_sprites is None:
             self.coin_sprites = CoinSprites()
-        self.coin_sprites.set_scale(self.level_view.scale)
+        self.use_view(self.overview if self.zoom > 0 else self.close_view)
         costs = {name: tower_type["cost"] for name, tower_type in TOWER_TYPES.items()}
-        self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, self.level_view.scale)
-        self.health_bar = HealthBar(self.screen.get_rect(), self.level_view.scale)
-        self.coin_counter = CoinCounter(self.health_bar, self.fps_font, self.level_view.scale)
+        # The HUD keeps the size it had with the old 18-row map, whatever the map's own scale.
+        hud_scale = self.screen.get_height() / (HUD_REFERENCE_ROWS * TILE_SIZE)
+        self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, hud_scale)
+        self.health_bar = HealthBar(self.screen.get_rect(), hud_scale)
+        self.coin_counter = CoinCounter(self.health_bar, self.fps_font, hud_scale)
+
+    def use_view(self, view):
+        """Draw the level through `view`, scaling every sprite to it (cached per scale)."""
+        self.level_view = view
+        scale = view.scale
+        if self.player:
+            self.player.set_scale(scale)
+            self.player_marker.set_scale(scale)
+            self.enemy_arrow.set_scale(scale)
+            view.follow(self.player.x, self.player.y)
+        for sheet in self.enemy_sheets.values():
+            sheet.set_scale(scale)
+        for sprite in self.tower_sprites.values():
+            sprite.set_scale(scale)
+        self.food_sprites.set_scale(scale)
+        self.coin_sprites.set_scale(scale)
+
+    def space_held(self):
+        return bool(pygame.key.get_pressed()[pygame.K_SPACE])
+
+    def update_zoom(self, dt):
+        """Move the zoom toward the whole map while Space is held or a tower is being placed,
+        and back to the close-up otherwise. The game uses the overview whenever it isn't fully
+        zoomed in (in-between zooms are drawn by scaling the overview, see draw_level)."""
+        target = 1.0 if self.space_held() or self.scene == PLACING else 0.0
+        step = dt / ZOOM_TIME
+        if self.zoom < target:
+            self.zoom = min(target, self.zoom + step)
+        elif self.zoom > target:
+            self.zoom = max(target, self.zoom - step)
+        view = self.overview if self.zoom > 0 else self.close_view
+        if view is not self.level_view:
+            self.use_view(view)
+
+    def visible_map_rect(self):
+        """Map area on screen: the close view's area blended toward the whole map by the eased zoom."""
+        t = self.zoom * self.zoom * (3 - 2 * self.zoom)  # smoothstep: starts and ends gently
+        close = self.close_view
+        close_rect = (*close.camera, close.screen_rect.width / close.scale, close.screen_rect.height / close.scale)
+        far = self.overview
+        far_rect = (*far.camera, far.screen_rect.width / far.scale, far.screen_rect.height / far.scale)
+        return [a + (b - a) * t for a, b in zip(close_rect, far_rect)]
 
     def start_level(self, index):
         """Load a level and start playing it, with the soldier in the middle of the map."""
         self.current_level = index
         self.player = None
+        self.zoom = 0.0
         self.build_current_level()
         self.player = Player(self.level_view.map_rect.center)
         self.player.set_scale(self.level_view.scale)
         self.player_marker = PlayerMarker(self.player)
         self.player_marker.set_scale(self.level_view.scale)
+        self.enemy_arrow = EnemyArrow()
+        self.enemy_arrow.set_scale(self.level_view.scale)
+        self.level_view.follow(self.player.x, self.player.y)
 
         self.enemy_sheets = load_enemy_sheets()
         for sheet in self.enemy_sheets.values():
@@ -447,6 +507,7 @@ class Game:
             name = self.tower_bar.slot_at(event.pos)
             if name and self.coins >= TOWER_TYPES[name]["cost"]:
                 self.placing_tower = name
+                self.grid_overlay = GridOverlay(buildable_cells(self.level_view, self.towers))
                 self.scene = PLACING
 
     def placement_footprint(self):
@@ -467,13 +528,16 @@ class Game:
         )
         if cancel:
             self.placing_tower = None
+            self.grid_overlay = None
             self.scene = LEVEL
-        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self.zoom == 1:
+            # Clicks wait until the zoom-out has finished, so the cell isn't moving under the cursor.
             footprint, valid = self.placement_footprint()
             if valid:
                 self.towers.append(Tower(self.tower_sprites[self.placing_tower], footprint))
                 self.coins -= TOWER_TYPES[self.placing_tower]["cost"]
                 self.placing_tower = None
+                self.grid_overlay = None
                 self.scene = LEVEL
 
     def handle_pause_event(self, event):
@@ -504,13 +568,33 @@ class Game:
                         self.play_menu_music()
                     return
 
-    def draw_level_background(self, dimmed):
-        self.screen.fill(LEVEL_BACKGROUND_COLOR)
+    def draw_level(self, target):
+        """Draw the level (not the HUD) through the current view onto `target`."""
+        target.fill(LEVEL_BACKGROUND_COLOR)
         actors = [self.player, *self.enemies, *self.towers, *self.food, *self.dropped_coins]
+        ground_overlays = []
         if self.scene == PLACING:
             footprint, valid = self.placement_footprint()
             actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
-        self.level_view.draw(self.screen, actors, [*self.projectiles, self.player_marker])
+            ground_overlays.append(self.grid_overlay)
+        self.level_view.draw(target, actors, [*self.projectiles, self.player_marker], ground_overlays)
+
+    def draw_level_background(self, dimmed):
+        if 0 < self.zoom < 1:
+            # Zooming: the overview drawn off screen, the visible area cut out and scaled up.
+            if self.zoom_buffer is None or self.zoom_buffer.get_size() != self.screen.get_size():
+                self.zoom_buffer = pygame.Surface(self.screen.get_size())
+            self.draw_level(self.zoom_buffer)
+            x, y, width, height = self.visible_map_rect()
+            view = self.overview
+            left, top = view.to_screen(x, y)
+            right, bottom = view.to_screen(x + width, y + height)
+            area = pygame.Rect(left, top, right - left, bottom - top).clip(self.zoom_buffer.get_rect())
+            self.screen.fill(LEVEL_BACKGROUND_COLOR)
+            self.screen.blit(pygame.transform.scale(self.zoom_buffer.subsurface(area), view.screen_rect.size), view.screen_rect)
+        else:
+            self.draw_level(self.screen)
+            self.enemy_arrow.draw(self.screen, self.level_view)
         self.tower_bar.draw(self.screen, self.coins)
         self.health_bar.draw(self.screen, self.player.health, PLAYER_MAX_HEALTH)
         self.coin_counter.draw(self.screen, self.coins)
@@ -539,6 +623,7 @@ class Game:
             draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps())
 
     def update_level(self, dt):
+        self.update_zoom(dt)
         self.spawner.update(dt, self.enemies)
         self.player.update(
             dt,
@@ -547,6 +632,7 @@ class Game:
             self.level_view.map_rect,
             self.enemies,
             self.projectiles,
+            hold=self.space_held(),
         )
         for tower in self.towers:
             tower.update(dt, self.enemies, self.projectiles)
@@ -574,11 +660,15 @@ class Game:
         self.food = [food for food in self.food if not food.removed]
         for coin in self.dropped_coins:
             coin.update(dt)
-            if coin.landed and not coin.removed and not self.player.dead and coin.rect.colliderect(feet):
+            if coin.can_be_picked_up and not coin.removed and not self.player.dead and coin.rect.colliderect(feet):
                 self.coins += 1
                 coin.removed = True
         self.dropped_coins = [coin for coin in self.dropped_coins if not coin.removed]
 
+        # The close camera keeps following while zoomed out, so zooming back in ends on him.
+        self.close_view.follow(self.player.x, self.player.y)
+        self.level_view.follow(self.player.x, self.player.y)
+        self.enemy_arrow.update(dt, self.enemies, self.level_view)
         self.player_marker.update(dt, self.player_hidden())
 
         # The game over screen appears once the soldier's death animation has played.
@@ -590,7 +680,9 @@ class Game:
         drawn in front of him (later in the level's depth order: decor below his feet, towers
         at or below)."""
         view = self.level_view
-        occluders = [(sprite, position) for base_y, sprite, position in view.decor if base_y > self.player.base_y]
+        occluders = [
+            (image, view.to_screen(*position)) for base_y, image, position in view.decor_images() if base_y > self.player.base_y
+        ]
         for tower in self.towers:
             if tower.base_y >= self.player.base_y:
                 occluders += tower.images(view)
@@ -605,6 +697,8 @@ class Game:
 
             if self.scene == LEVEL:
                 self.update_level(dt)
+            elif self.scene == PLACING:
+                self.update_zoom(dt)
             elif not self.in_gameplay():
                 for layer in self.layers:
                     layer.update(dt)

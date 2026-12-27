@@ -1,10 +1,13 @@
-"""The arrow shown above the soldier while at least half of him is hidden behind a tower
-or decor (such as a tree canopy): it points down at him and bobs slowly up and down."""
+"""Arrows: one above the soldier while at least half of him is hidden behind a tower or
+decor (such as a tree canopy), pointing down at him and bobbing slowly up and down; and one
+at the screen edge pointing to the right-most enemy while that enemy is off screen."""
 
 import functools
 import math
 
 import pygame
+
+from animation import angle_toward, remember_scales, rotated
 
 # The arrow, one character per pixel (" " = transparent), 1 pixel = 1 map pixel.
 MARKER_PIXELS = (
@@ -75,6 +78,7 @@ class PlayerMarker:
         self.time = 0.0  # seconds since the arrow appeared (for the bobbing)
         self.exposed_time = 0.0  # seconds the soldier has been visible while the arrow shows
 
+    @remember_scales
     def set_scale(self, scale):
         if scale != self.scale:
             self.scale = scale
@@ -104,3 +108,55 @@ class PlayerMarker:
         bottom = sprite_top - (MARKER_GAP + MARKER_BOB_HEIGHT + bob) * view.scale
         screen_x, _ = view.to_screen(self.player.x, self.player.y)
         screen.blit(self.image, self.image.get_rect(midbottom=(round(screen_x), round(bottom))))
+
+
+EDGE_ARROW_GAP = 4  # map pixels between the edge arrow and the screen edge
+
+
+class EnemyArrow:
+    """The marker arrow at the screen edge, pointing to the right-most enemy (the one closest
+    to leaving the map: the routes never go left) while that enemy is off screen."""
+
+    def __init__(self):
+        native = build_marker_image()
+        self.native = pygame.transform.flip(native, False, True)  # pointing up, like other turned sprites
+        self.scale = None
+        self.target = None
+        self.visible = False
+        self.time = 0.0
+
+    @remember_scales
+    def set_scale(self, scale):
+        if scale != self.scale:
+            self.scale = scale
+            width, height = self.native.get_size()
+            self.image = pygame.transform.scale(self.native, (round(width * scale), round(height * scale)))
+
+    def update(self, dt, enemies, view):
+        targets = [enemy for enemy in enemies if enemy.targetable]
+        # Right-most; on a tie (a vertical stretch of the route), the one further along it.
+        self.target = max(targets, key=lambda enemy: (enemy.x, enemy.next_waypoint), default=None)
+        visible = self.target is not None and not view.is_on_screen(self.target.x, self.target.body_y)
+        if visible and not self.visible:
+            self.time = 0.0
+        self.visible = visible
+        if visible:
+            self.time += dt
+
+    def draw(self, screen, view):
+        if not self.visible:
+            return
+        rect = view.screen_rect
+        target_x, target_y = view.to_screen(self.target.x, self.target.body_y)
+        dx, dy = target_x - rect.centerx, target_y - rect.centery
+        image = rotated(self.image, angle_toward(dx, dy))
+        # Where the line from the screen centre to the enemy meets the screen edge, kept far
+        # enough inside that the whole arrow shows, then bobbed along its direction.
+        inset = (max(self.image.get_size()) / 2 + EDGE_ARROW_GAP * view.scale)
+        half_width, half_height = rect.width / 2 - inset, rect.height / 2 - inset
+        factor = min(half_width / abs(dx) if dx else math.inf, half_height / abs(dy) if dy else math.inf)
+        length = math.hypot(dx, dy)
+        bob = round(MARKER_BOB_HEIGHT * math.sin(2 * math.pi * self.time / MARKER_BOB_PERIOD)) * view.scale
+        x = rect.centerx + dx * factor + dx / length * bob
+        y = rect.centery + dy * factor + dy / length * bob
+        screen.blit(image, image.get_rect(center=(round(x), round(y))))

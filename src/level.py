@@ -1,5 +1,6 @@
 """Level maps: tile layout data and rendering of the map to a surface."""
 
+import math
 import os
 import random
 
@@ -51,76 +52,214 @@ DECOR_COLLIDERS = {
     "small_rock": (2, 7, 10, 5),
 }
 
+# Decor that sways in a light breeze: name -> (amplitude in image pixels, pivot row or LEAVES).
+# Trees: rows above the pivot row are shifted sideways, more the higher they are (up to
+# `amplitude` at the top); the pivot row and everything below it (trunk foot, ground shadow)
+# stay put. The lean is built at screen resolution, so it moves one screen pixel at a time.
+# LEAVES (the grass tufts): every leaf (connected group of pixels) sways on its own and only its
+# top half moves, on the art's pixel grid; the lean grows in SWAY_STEPS steps per image pixel,
+# so the rows start moving one after another instead of all at once.
+LEAVES = "leaves"
+SWAY_DECOR = {
+    "oak_tree": (2, 54),
+    "small_tree": (1, 26),
+    "grass_tuft_1": (1, LEAVES),
+    "grass_tuft_2": (1, LEAVES),
+    "grass_tuft_3": (1, LEAVES),
+}
+SWAY_PERIOD = 3.0  # seconds for one sway of a leaf tuft to the right, the left and back
+TREE_SWAY_PERIOD = 4.0  # the same for trees
+SWAY_STEPS = 4  # lean steps per image pixel
+
+
+def round_half_away(value):
+    """Round to the nearest whole number, halves away from zero (so left and right match)."""
+    return int(math.copysign(math.floor(abs(value) + 0.5), value))
+
+
+def sheared(image, lean, pivot_row, pad, top_row=0):
+    """`image` with rows above `pivot_row` shifted sideways by whole pixels, up to `lean` at
+    `top_row`, on a surface `pad` pixels wider on each side."""
+    width, height = image.get_size()
+    frame = pygame.Surface((width + 2 * pad, height), pygame.SRCALPHA)
+    for row in range(height):
+        offset = round_half_away(lean * (pivot_row - row) / (pivot_row - top_row)) if row < pivot_row else 0
+        frame.blit(image, (pad + offset, row), (0, row, width, 1))
+    return frame
+
+
+def tree_sway_frames(sprite, scale, amplitude, pivot_row):
+    """The sprite scaled by `scale`, one frame per screen-pixel lean from -max to +max
+    (max = amplitude image pixels on screen), padded by max pixels on each side."""
+    scaled = pygame.transform.scale(sprite, (round(sprite.get_width() * scale), round(sprite.get_height() * scale)))
+    max_lean = max(1, round(amplitude * scale))
+    return [sheared(scaled, lean, round(pivot_row * scale), max_lean) for lean in range(-max_lean, max_lean + 1)]
+
+
+def sway_frames(sprite, amplitude, pivot):
+    """Native-size frames for leans from -amplitude to +amplitude image pixels in steps of
+    1 / SWAY_STEPS, padded by `amplitude` pixels on each side."""
+    leans = [step / SWAY_STEPS for step in range(-amplitude * SWAY_STEPS, amplitude * SWAY_STEPS + 1)]
+    if pivot != LEAVES:
+        return [sheared(sprite, lean, pivot, amplitude) for lean in leans]
+    # Each leaf on its own: cut it out and lean its top half, keeping its lower half in place.
+    leaves = []
+    for mask in pygame.mask.from_surface(sprite, 0).connected_components():  # 0: include the faint shadow pixels
+        leaf = mask.to_surface(setsurface=sprite, unsetcolor=(0, 0, 0, 0))
+        box = mask.get_bounding_rects()[0]
+        leaves.append((leaf, box.top + box.height // 2, box.top))
+    frames = []
+    for lean in leans:
+        frame = pygame.Surface((sprite.get_width() + 2 * amplitude, sprite.get_height()), pygame.SRCALPHA)
+        for leaf, pivot_row, top_row in leaves:
+            frame.blit(sheared(leaf, lean, pivot_row, amplitude, top_row), (0, 0))
+        frames.append(frame)
+    return frames
+
+
 PATH = "#"
 GRASS = "."
 
 # Level 1: an open plain. Two lanes enter on the left, merge, and exit on the right.
-# '#' = path, '.' = grass. 32 x 18 tiles (16:9).
+# '#' = path, '.' = grass. 64 x 36 tiles (16:9). Lanes are 4 tiles wide and start on even
+# columns and rows, so their edges lie on the 2 x 2-tile tower grid, and every lane has at
+# least one free grid cell on each side for towers.
 LEVEL_1_MAP = (
-    "................................",
-    "................................",
-    "########........................",
-    "########........##########......",
-    "########........##########......",
-    ".....###........##########......",
-    ".....###........###....###......",
-    ".....##############....###......",
-    ".....##############....###......",
-    ".....##############....###......",
-    "..........###..........###......",
-    "..........###..........#########",
-    "..........###..........#########",
-    "#############..........#########",
-    "#############...................",
-    "#############...................",
-    "................................",
-    "................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "################................................................",
+    "################................................................",
+    "################..................##################............",
+    "################..................##################............",
+    "............####..................##################............",
+    "............####..................##################............",
+    "............####..................####..........####............",
+    "............####..................####..........####............",
+    "............####..................####..........####............",
+    "............####..................####..........####............",
+    "............##########################..........####............",
+    "............##########################..........####............",
+    "............##########################..........####............",
+    "............##########################..........####............",
+    "......................####......................####............",
+    "......................####......................####............",
+    "......................####......................####............",
+    "......................####......................####............",
+    "......................####......................################",
+    "......................####......................################",
+    "......................####......................################",
+    "......................####......................################",
+    "##########################......................................",
+    "##########################......................................",
+    "##########################......................................",
+    "##########################......................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
 )
 
 # Level 1 decor: (sprite name, tile column, tile row) of each sprite's top-left corner.
-# Placed by hand on grass only, spread out so the field stays open.
+# Placed by hand on grass only. Blocking decor (trees, stumps, logs, rocks) keeps out of the
+# grid cells next to the path, so towers can always be built along it; flowers, grass tufts
+# and mushrooms don't block and may be anywhere on grass.
 LEVEL_1_DECOR = (
     # Top-right meadow
-    ("oak_tree", 27, 0),
-    ("small_tree", 29, 7),
-    ("flower_bush_2", 26, 5),
-    ("grass_tuft_1", 27, 9),
+    ("oak_tree", 54, 0),
+    ("oak_tree", 58, 6),
+    ("small_tree", 58, 14),
+    ("flower_bush_2", 54, 10),
+    ("grass_tuft_1", 56, 18),
+    ("flower_bush_3", 60, 20),
     # Top strip
-    ("flower_bush_1", 2, 0),
-    ("grass_tuft_2", 10, 0),
-    ("log", 19, 1),
-    ("grass_tuft_3", 23, 0),
+    ("small_tree", 12, 0),
+    ("flower_bush_1", 6, 1),
+    ("grass_tuft_2", 20, 1),
+    ("oak_tree", 30, 0),
+    ("log", 38, 2),
+    ("small_tree", 44, 2),
+    ("grass_tuft_3", 47, 1),
     # Pocket between the top lane and the merged lane
-    ("oak_tree", 10, 1),
-    ("stump", 8, 5),
+    ("oak_tree", 20, 2),
+    ("rocks_tall", 26, 6),
+    ("stump", 18, 12),
+    ("mushroom", 36, 6),
+    ("yellow_flowers", 30, 13),
     # Inside the bend of the merged lane
-    ("rock", 20, 7),
-    ("grass_tuft_1", 21, 9),
+    ("oak_tree", 41, 13),
+    ("rock", 44, 20),
+    ("grass_tuft_1", 42, 18),
     # Left pocket between the two entering lanes
-    ("oak_tree", 0, 5),
-    ("mushroom", 4, 10),
-    ("small_rock", 1, 11),
-    ("yellow_tulip", 7, 11),
+    ("oak_tree", 0, 20),
+    ("rocks_large", 2, 14),
+    ("small_tree", 6, 13),
+    ("mushroom", 8, 20),
+    ("small_rock", 2, 22),
+    ("stump", 16, 23),
+    ("yellow_tulip", 14, 23),
+    ("red_tulip", 8, 26),
     # Bottom middle field
-    ("oak_tree", 14, 11),
-    ("red_flowers", 13, 16),
-    ("small_tree", 20, 15),
-    ("rocks_large", 19, 11),
-    ("grass_tuft_2", 17, 16),
+    ("oak_tree", 30, 28),
+    ("oak_tree", 34, 22),
+    ("rocks_large", 38, 24),
+    ("small_tree", 40, 30),
+    ("red_flowers", 26, 33),
+    ("grass_tuft_2", 34, 33),
+    ("yellow_flower", 44, 30),
     # Bottom right corner
-    ("rocks_tall", 29, 15),
-    ("grass_tuft_3", 31, 14),
+    ("rocks_tall", 58, 31),
+    ("rock", 50, 32),
+    ("log", 54, 33),
+    ("grass_tuft_3", 62, 30),
     # Bottom strip under the bottom lane
-    ("grass_tuft_1", 2, 16),
+    ("small_rock", 10, 34),
+    ("grass_tuft_1", 4, 34),
+    # Leaf tufts spread over the grass (they sway in the breeze and don't block towers)
+    ("grass_tuft_2", 36, 0),
+    ("grass_tuft_1", 28, 2),
+    ("grass_tuft_3", 6, 4),
+    ("grass_tuft_2", 53, 4),
+    ("grass_tuft_3", 58, 4),
+    ("grass_tuft_1", 4, 5),
+    ("grass_tuft_3", 31, 5),
+    ("grass_tuft_2", 63, 5),
+    ("grass_tuft_3", 53, 10),
+    ("grass_tuft_1", 10, 11),
+    ("grass_tuft_2", 31, 11),
+    ("grass_tuft_1", 62, 11),
+    ("grass_tuft_1", 29, 14),
+    ("grass_tuft_3", 54, 20),
+    ("grass_tuft_3", 40, 21),
+    ("grass_tuft_3", 12, 23),
+    ("grass_tuft_2", 58, 23),
+    ("grass_tuft_1", 7, 25),
+    ("grass_tuft_2", 19, 25),
+    ("grass_tuft_1", 31, 25),
+    ("grass_tuft_3", 39, 28),
+    ("grass_tuft_2", 43, 28),
+    ("grass_tuft_1", 34, 30),
+    ("grass_tuft_3", 26, 31),
+    ("grass_tuft_3", 44, 31),
+    ("grass_tuft_3", 7, 32),
+    ("grass_tuft_3", 38, 33),
+    ("grass_tuft_2", 18, 34),
+    ("grass_tuft_1", 11, 35),
+    ("grass_tuft_1", 39, 35),
 )
 
-# Level 1 enemy routes: waypoints (tile column, row) along the middle of each lane.
-# They start and end just off the map, so enemies walk in from the left and out on the right.
+# Level 1 enemy routes: waypoints (tile column, row) along the middle of each lane (lane
+# centres lie between two tiles, hence the halves). They start and end just off the map, so
+# enemies walk in from the left and out on the right.
+_LEVEL_1_SHARED_ROUTE = ((35.5, 17.5), (35.5, 9.5), (49.5, 9.5), (49.5, 25.5), (66, 25.5))
 LEVEL_1_PATHS = (
     # Top lane, then down into the merged lane
-    ((-2, 3), (6, 3), (6, 8), (17, 8), (17, 4), (24, 4), (24, 12), (33, 12)),
+    ((-2, 7.5), (13.5, 7.5), (13.5, 17.5)) + _LEVEL_1_SHARED_ROUTE,
     # Bottom lane, then up into the merged lane
-    ((-2, 14), (11, 14), (11, 8), (17, 8), (17, 4), (24, 4), (24, 12), (33, 12)),
+    ((-2, 29.5), (23.5, 29.5), (23.5, 17.5)) + _LEVEL_1_SHARED_ROUTE,
 )
 
 # Every playable level, in the order shown on the level select screen.
@@ -318,14 +457,19 @@ def draw_ground(level_map):
     return ground
 
 
+VIEW_ROWS = 18  # tiles shown from top to bottom of the screen (the view is zoomed to this)
+
+
 class LevelView:
-    """A level drawn for one screen size.
+    """A level drawn for one screen size, seen through a camera that shows VIEW_ROWS tiles
+    vertically (and as many as fit horizontally); `follow` moves it.
 
     The ground (tiles) is one pre-scaled image. Decor sprites are kept separate
     so they can be depth-sorted with moving objects each frame.
     """
 
-    def __init__(self, level_map, decor, screen_size, ponds=()):
+    def __init__(self, level_map, decor, screen_size, ponds=(), view_rows=VIEW_ROWS):
+        """`view_rows`: tiles shown from top to bottom (the whole map's height = zoomed out)."""
         ground = draw_ground(level_map)
         native_ripples = [(pond_rect(pond), pond_ripple_frames(pond, draw_pond(ground, pond))) for pond in ponds]
         self.map_rect = ground.get_rect()  # map bounds in native pixels
@@ -338,26 +482,53 @@ class LevelView:
         self.decor_rects = [sprites[name].get_bounding_rect().move(column * TILE_SIZE, row * TILE_SIZE) for name, column, row in decor]
 
         screen_width, screen_height = screen_size
-        self.scale = min(screen_width / ground.get_width(), screen_height / ground.get_height())
+        self.scale = screen_height / (view_rows * TILE_SIZE)
         size = (round(ground.get_width() * self.scale), round(ground.get_height() * self.scale))
         self.ground = pygame.transform.scale(ground, size)
-        self.topleft = ((screen_width - size[0]) // 2, (screen_height - size[1]) // 2)
+        # If the map is smaller than the screen in a direction, it is centred there (letterbox).
+        self.topleft = (max(0, (screen_width - size[0]) // 2), max(0, (screen_height - size[1]) // 2))
+        self.screen_rect = pygame.Rect(self.topleft, (min(size[0], screen_width), min(size[1], screen_height)))
+        self.camera = (0.0, 0.0)  # map position of the top-left of the view
+        self.origin = self.topleft  # screen position of map pixel (0, 0)
 
         sprites = load_decor_sprites()
-        scaled_sprites = {}
-        self.decor = []  # (base y in map pixels, scaled sprite, screen position)
+        scaled_frames = {}
+        # (base y in map pixels, scaled frames, map position of the frames' top-left, sway phase)
+        self.decor = []
         for name, column, row in decor:
             sprite = sprites[name]
-            if name not in scaled_sprites:
-                scaled_size = (round(sprite.get_width() * self.scale), round(sprite.get_height() * self.scale))
-                scaled_sprites[name] = pygame.transform.scale(sprite, scaled_size)
-            screen_pos = self.to_screen(column * TILE_SIZE, row * TILE_SIZE)
-            self.decor.append((decor_base_y(name, row, sprite), scaled_sprites[name], screen_pos))
+            amplitude, pivot = SWAY_DECOR.get(name, (0, None))
+            if name not in scaled_frames:
+                if amplitude and pivot != LEAVES:
+                    scaled_frames[name] = tree_sway_frames(sprite, self.scale, amplitude, pivot)
+                else:
+                    frames = sway_frames(sprite, amplitude, pivot) if amplitude else [sprite]
+                    scaled_frames[name] = [
+                        pygame.transform.scale(f, (round(f.get_width() * self.scale), round(f.get_height() * self.scale)))
+                        for f in frames
+                    ]
+            # The frames' side padding, in map pixels.
+            pad = (scaled_frames[name][0].get_width() / self.scale - sprite.get_width()) / 2
+            map_pos = (column * TILE_SIZE - pad, row * TILE_SIZE)
+            period = SWAY_PERIOD if pivot == LEAVES else TREE_SWAY_PERIOD
+            # A phase from the position: pieces sway out of step, the same way on every run.
+            phase = ((column * 37 + row * 61) % 100) / 100
+            self.decor.append((decor_base_y(name, row, sprite), scaled_frames[name], map_pos, phase, period))
 
-        self.ripples = []  # (screen position, scaled frames) per pond
+        self.ripples = []  # (map position, scaled frames) per pond
         for rect, frames in native_ripples:
             scaled_size = (round(rect.width * self.scale), round(rect.height * self.scale))
-            self.ripples.append((self.to_screen(*rect.topleft), [pygame.transform.scale(f, scaled_size) for f in frames]))
+            self.ripples.append((rect.topleft, [pygame.transform.scale(f, scaled_size) for f in frames]))
+
+    def follow(self, x, y):
+        """Centre the camera on a map position, without showing anything outside the map."""
+        view_width = self.screen_rect.width / self.scale
+        view_height = self.screen_rect.height / self.scale
+        camera_x = min(max(x - view_width / 2, 0), self.map_rect.width - view_width)
+        camera_y = min(max(y - view_height / 2, 0), self.map_rect.height - view_height)
+        self.camera = (camera_x, camera_y)
+        # Whole screen pixels, so the ground and every sprite move together without jitter.
+        self.origin = (self.topleft[0] - round(camera_x * self.scale), self.topleft[1] - round(camera_y * self.scale))
 
     def is_clear_path(self, rect, margin=PATH_EDGE_MARGIN):
         """True if a map-pixel rect lies inside the map, entirely on path tiles (keeping `margin`
@@ -372,24 +543,48 @@ class LevelView:
                     return False
         return rect.collidelist(self.decor_rects) == -1
 
+    def decor_images(self):
+        """(base y, current image, map position) of every decor piece, swaying pieces leaning
+        by however much the breeze bends them right now."""
+        time = pygame.time.get_ticks() / 1000
+        images = []
+        for base_y, frames, position, phase, period in self.decor:
+            if len(frames) == 1:
+                images.append((base_y, frames[0], position))
+                continue
+            middle = len(frames) // 2
+            step = round(middle * math.sin(2 * math.pi * (time / period + phase)))
+            images.append((base_y, frames[middle + step], position))
+        return images
+
     def to_screen(self, x, y):
         """Convert a map position (native pixels) to a screen position."""
-        return (self.topleft[0] + round(x * self.scale), self.topleft[1] + round(y * self.scale))
+        return (self.origin[0] + round(x * self.scale), self.origin[1] + round(y * self.scale))
 
-    def draw(self, screen, actors=(), overlays=()):
-        """Draw the ground, then decor and actors sorted by base y (lower is nearer),
-        then overlays (such as arrows in flight) on top.
+    def to_map(self, screen_pos):
+        """Convert a screen position to a map position (native pixels)."""
+        return ((screen_pos[0] - self.origin[0]) / self.scale, (screen_pos[1] - self.origin[1]) / self.scale)
+
+    def is_on_screen(self, x, y):
+        return self.screen_rect.collidepoint(self.to_screen(x, y))
+
+    def draw(self, screen, actors=(), overlays=(), ground_overlays=()):
+        """Draw the ground (and ground overlays such as the placement grid), then decor and
+        actors sorted by base y (lower is nearer), then overlays (such as arrows in flight) on top.
 
         Actors need a `base_y` attribute; actors and overlays need `draw(screen, view)`.
         """
-        screen.blit(self.ground, self.topleft)
+        # Only the part of the ground in view, and everything clipped to it.
+        previous_clip = screen.get_clip()
+        screen.set_clip(self.screen_rect)
+        visible = self.screen_rect.move(-self.origin[0], -self.origin[1])
+        screen.blit(self.ground, self.screen_rect.topleft, visible)
         ripple_frame = int(pygame.time.get_ticks() / 1000 / RIPPLE_FRAME_TIME) % RIPPLE_FRAMES
         for position, frames in self.ripples:
-            screen.blit(frames[ripple_frame], position)
-        # Clip to the map so enemies walking in from off-screen never draw over the letterbox.
-        previous_clip = screen.get_clip()
-        screen.set_clip(pygame.Rect(self.topleft, self.ground.get_size()))
-        drawables = [(base_y, 0, sprite, pos) for base_y, sprite, pos in self.decor]
+            screen.blit(frames[ripple_frame], self.to_screen(*position))
+        for overlay in ground_overlays:
+            overlay.draw(screen, self)
+        drawables = [(base_y, 0, image, self.to_screen(*pos)) for base_y, image, pos in self.decor_images()]
         drawables += [(actor.base_y, 1, actor, None) for actor in actors]
         for _, kind, item, pos in sorted(drawables, key=lambda entry: (entry[0], entry[1])):
             if kind == 0:

@@ -6,6 +6,7 @@ import random
 
 import pygame
 
+from animation import remember_scales
 from food import FOOD_BLINK_INTERVAL, FOOD_BLINK_TIME, FOOD_LIFETIME, white_silhouette
 
 COIN_FILE = os.path.join(
@@ -22,6 +23,9 @@ COIN_FLY_TIME = 0.4  # seconds from the body to the ground
 COIN_FLY_HEIGHT = 10  # map pixels at the top of the hop
 COIN_FLY_DISTANCE = (10, 18)  # map pixels between the body and where the coin lands
 COIN_FLY_TRIES = 12  # random landing spots tried before it lands on the body's spot
+# Seconds a landed coin lies on the ground before it can be picked up, so it is seen resting
+# there even when the soldier stands where it lands.
+COIN_PICKUP_DELAY = 0.2
 
 
 def outlined(image):
@@ -53,6 +57,7 @@ class CoinSprites:
         self.size = (round(width * COIN_SCALE), round(height * COIN_SCALE))
         self.scale = None
 
+    @remember_scales
     def set_scale(self, scale):
         if scale == self.scale:
             return
@@ -93,6 +98,10 @@ class Coin:
     @property
     def landed(self):
         return self.time >= COIN_FLY_TIME
+
+    @property
+    def can_be_picked_up(self):
+        return self.time >= COIN_FLY_TIME + COIN_PICKUP_DELAY
 
     @property
     def rect(self):
