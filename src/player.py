@@ -30,8 +30,28 @@ ANIMATIONS = {
 # attack frame over them without its own legs and shadow. The attack's legs are the pixels where
 # the standing legs are (the idle pose, also one pixel lower for the crouching frames) in a leg
 # colour; everything else there (the slash, bow and arrow) stays in front of the walking legs.
+# The attack's upper body is also moved up and down with the walk frame's bob (see walk_bob),
+# so his head and body bounce as in the walk animation.
 LEGS_TOP = 51  # first leg row in a 100 x 100 frame
+WALK_BOB_MAX = 1  # the walk animation bobs the upper body by at most 1 image pixel
 WALKING_ATTACKS = ("sword", "bow")
+
+
+def walk_bob(sheet, legs_top):
+    """Rows each walk frame's head is moved by, compared with the standing pose (- = up): the
+    shift that makes the most head pixels of the standing frame match the walk frame."""
+    native = sheet.native_frames
+    standing = native["idle"][0]
+    width = standing.get_width()
+    head = [((x, y), tuple(standing.get_at((x, y)))) for x in range(width) for y in range(legs_top // 2) if standing.get_at((x, y)).a]
+
+    def matches(frame, shift):
+        return sum(
+            1 for (x, y), color in head if 0 <= y + shift < frame.get_height() and tuple(frame.get_at((x, y + shift))) == color
+        )
+
+    shifts = range(-WALK_BOB_MAX, WALK_BOB_MAX + 1)
+    return [max(shifts, key=lambda shift: (matches(frame, shift), -abs(shift))) for frame in native["walk"]]
 
 
 def walking_attack_frames(sheet, attack):
@@ -55,6 +75,7 @@ def walking_attack_frames(sheet, attack):
             color = tuple(standing.get_at((x, y)))
             if color[3] and color not in shadow_colors:
                 legs.update(((x, y), (x, y + 1)))
+    bob = walk_bob(sheet, legs_top)
     frames = []
     for attack_frame in native[attack]:
         upper = attack_frame.copy()
@@ -63,10 +84,12 @@ def walking_attack_frames(sheet, attack):
                 color = tuple(upper.get_at((x, y)))
                 if color[3] and (color in shadow_colors or ((x, y) in legs and color in leg_colors)):
                     upper.set_at((x, y), (0, 0, 0, 0))
-        for walk_frame in native["walk"]:
+        for walk_frame, shift in zip(native["walk"], bob):
             frame = pygame.Surface((width, height), pygame.SRCALPHA)
-            frame.blit(walk_frame, (0, legs_top), (0, legs_top, width, height - legs_top))
-            frame.blit(upper, (0, 0))
+            # When the upper body moves up, the walk frame's row above the legs fills the gap.
+            top = legs_top + min(shift, 0)
+            frame.blit(walk_frame, (0, top), (0, top, width, height - top))
+            frame.blit(upper, (0, shift))
             frames.append(frame)
     return frames
 
@@ -74,13 +97,13 @@ def walking_attack_frames(sheet, attack):
 PLAYER_MAX_HEALTH = 100  # an enemy hit takes 25, so 4 hits end the game
 
 PLAYER_SPEED = 64  # map pixels per second (4 tiles per second)
-FEET_SIZE = (10, 5)  # collision box at the soldier's feet, in map pixels
+FEET_SIZE = (15, 8)  # collision box at the soldier's feet, in map pixels
 
 # Sword: used on enemies within SWORD_RANGE (map pixels between feet).
-SWORD_RANGE = 22
+SWORD_RANGE = 33
 SWORD_DAMAGE = 25  # 4 hits kill an enemy with 100 health
 SWORD_HIT_FRAME = 3  # frame of the swing where the hit lands
-SWORD_REACH = SWORD_RANGE + 8  # the hit still lands if the target stepped back a bit
+SWORD_REACH = SWORD_RANGE + 12  # the hit still lands if the target stepped back a bit
 # Pause after a sword swing before the soldier can attack again. After a hit it lasts
 # until the enemy has played its hurt animation and one full attack (plus a margin),
 # so the enemy always gets its attack in between two swings.
@@ -95,7 +118,7 @@ BOW_RELEASE_FRAME = 7  # frame of the bow animation where the arrow leaves
 # The draw (the frames before the release) is slowed down to BOW_DRAW_TIME seconds; the release
 # and follow-through keep the animation's fps. A whole shot takes 1.2 s (0.75 s at the original speed).
 BOW_DRAW_TIME = 1.2 - 2 / 12
-BOW_ARROW_OFFSET = (7, -9)  # where the arrow starts relative to the feet (facing right)
+BOW_ARROW_OFFSET = (10.5, -13.5)  # where the arrow starts relative to the feet (facing right)
 
 
 class Player:
@@ -104,7 +127,7 @@ class Player:
     def __init__(self, position):
         self.x, self.y = position
         self.facing_right = True
-        self.sheet = SpriteSheet(SOLDIER_DIR, ANIMATIONS, FRAME_ANCHOR)
+        self.sheet = SpriteSheet(SOLDIER_DIR, ANIMATIONS, FRAME_ANCHOR, pad_top=WALK_BOB_MAX)
         bow_frames, bow_fps = self.sheet.frame_count("bow"), self.sheet.fps["bow"]
         for attack in WALKING_ATTACKS:
             self.sheet.native_frames[attack + "_walking"] = walking_attack_frames(self.sheet, attack)

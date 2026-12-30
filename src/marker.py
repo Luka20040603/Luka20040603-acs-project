@@ -7,7 +7,7 @@ import math
 
 import pygame
 
-from animation import angle_toward, remember_scales, rotated
+from animation import SPRITE_SCALE, angle_toward, remember_scales, rotated
 
 # The arrow, one character per pixel (" " = transparent), 1 pixel = 1 map pixel.
 MARKER_PIXELS = (
@@ -67,6 +67,70 @@ def covered_fraction(image, topleft, occluders):
     return mask.overlap_area(cover, (0, 0)) / total
 
 
+# A tower or building at least this much hidden (by decor or towers drawn in front of it) shows
+# a dashed white outline through what covers it.
+HIDDEN_OUTLINE_FRACTION = 0.75
+HIDDEN_OUTLINE_COLOR = (255, 255, 255)
+HIDDEN_OUTLINE_WIDTH = 1  # map pixels
+HIDDEN_OUTLINE_DASH = 4  # map pixels per dash (and per gap)
+
+
+@functools.lru_cache(maxsize=64)
+def dash_mask(size, dash):
+    """A checkerboard of `dash`-pixel squares as a mask of `size`: ANDed with an outline it
+    leaves dashes `dash` pixels long, with equal gaps, along every horizontal and vertical edge."""
+    width, height = size
+    squares = pygame.Surface(size, pygame.SRCALPHA)
+    for y in range(0, height, dash):
+        for x in range((y // dash) % 2 * dash, width, 2 * dash):
+            squares.fill((255, 255, 255), (x, y, dash, dash))
+    return pygame.mask.from_surface(squares)
+
+
+def hidden_outline(images, occluders, scale):
+    """The dashed outline of an object made of `images` ((surface, topleft) pairs, screen
+    pixels), only where it lies on the `occluders` drawn in front of it, as (surface, topleft);
+    or None if less than HIDDEN_OUTLINE_FRACTION of the object is covered."""
+    if not images:
+        return None
+    rect = images[0][0].get_rect(topleft=images[0][1]).unionall(
+        [image.get_rect(topleft=position) for image, position in images[1:]]
+    )
+    width = max(1, round(HIDDEN_OUTLINE_WIDTH * scale))
+    rect.inflate_ip(2 * width, 2 * width)
+    shape = pygame.Mask(rect.size)
+    for image, (x, y) in images:
+        shape.draw(mask_of(image), (x - rect.x, y - rect.y))
+    total = shape.count()
+    if total == 0:
+        return None
+    cover = pygame.Mask(rect.size)
+    for surface, (x, y) in occluders:
+        if rect.colliderect(surface.get_rect(topleft=(x, y))):
+            cover.draw(mask_of(surface), (x - rect.x, y - rect.y))
+    if shape.overlap_area(cover, (0, 0)) / total < HIDDEN_OUTLINE_FRACTION:
+        return None
+    # Grow the shape by `width` pixels; the ring around it, on the occluders, in dashes.
+    kernel = pygame.Mask((2 * width + 1, 2 * width + 1), fill=True)
+    outline = shape.convolve(kernel, pygame.Mask(rect.size), (-width, -width))
+    outline.erase(shape, (0, 0))
+    outline = outline.overlap_mask(cover, (0, 0))
+    outline = outline.overlap_mask(dash_mask(rect.size, max(1, round(HIDDEN_OUTLINE_DASH * scale))), (0, 0))
+    surface = outline.to_surface(setcolor=HIDDEN_OUTLINE_COLOR, unsetcolor=(0, 0, 0, 0))
+    return surface, rect.topleft
+
+
+class HiddenOutline:
+    """An overlay: the dashed outline of a hidden tower or building (see hidden_outline)."""
+
+    def __init__(self, surface, topleft):
+        self.surface = surface
+        self.topleft = topleft
+
+    def draw(self, screen, view):
+        screen.blit(self.surface, self.topleft)
+
+
 class PlayerMarker:
     """Drawn as an overlay above everything while `visible`."""
 
@@ -83,7 +147,8 @@ class PlayerMarker:
         if scale != self.scale:
             self.scale = scale
             width, height = self.native.get_size()
-            self.image = pygame.transform.scale(self.native, (round(width * scale), round(height * scale)))
+            size = scale * SPRITE_SCALE
+            self.image = pygame.transform.scale(self.native, (round(width * size), round(height * size)))
 
     def update(self, dt, hidden):
         if hidden:
@@ -130,7 +195,8 @@ class EnemyArrow:
         if scale != self.scale:
             self.scale = scale
             width, height = self.native.get_size()
-            self.image = pygame.transform.scale(self.native, (round(width * scale), round(height * scale)))
+            size = scale * SPRITE_SCALE
+            self.image = pygame.transform.scale(self.native, (round(width * size), round(height * size)))
 
     def update(self, dt, enemies, view):
         targets = [enemy for enemy in enemies if enemy.targetable]

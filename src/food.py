@@ -1,16 +1,15 @@
-"""Food dropped by dead enemies: picking it up heals the player."""
+"""Food items (made by food tables, see building.py): eating one heals the player."""
 
 import os
 import random
 
 import pygame
 
-from animation import remember_scales
+from animation import SPRITE_SCALE, remember_scales
 
 FOOD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Food", "1x upscale")
 FOOD_FILES = ("26. Cooked beef.png", "11. A slice of cheese.png", "27. Cooked beef.png", "17. Bread.png")
 
-FOOD_DROP_CHANCE = 0.10  # chance that a killed enemy drops food
 FOOD_HEAL = 50  # health points restored (up to the player's maximum)
 FOOD_LIFETIME = 10.0  # seconds before it starts blinking
 FOOD_BLINK_TIME = 3.0  # seconds of blinking before it disappears
@@ -39,6 +38,7 @@ class FoodSprites:
         if scale == self.scale:
             return
         self.scale = scale
+        scale *= SPRITE_SCALE
         self.images = []
         self.white_images = []
         for image in self.native:
@@ -49,63 +49,27 @@ class FoodSprites:
 
 
 class Food:
-    """A food item lying on the map, centred on where the enemy died (map pixels)."""
+    """A food item at a map position (the midbottom of its rect, in map pixels). It lasts
+    FOOD_LIFETIME seconds, then blinks white for FOOD_BLINK_TIME seconds and is `removed`."""
 
     def __init__(self, sprites, position, rng=random):
         self.sprites = sprites
         self.kind = rng.randrange(len(FOOD_FILES))
-        width, height = sprites.native[self.kind].get_size()
+        width, height = (round(size * SPRITE_SCALE) for size in sprites.native[self.kind].get_size())
         self.rect = pygame.Rect(0, 0, width, height)
         self.rect.midbottom = (round(position[0]), round(position[1]))
         self.age = 0.0
         self.removed = False
-
-    @property
-    def base_y(self):
-        return self.rect.bottom
 
     def update(self, dt):
         self.age += dt
         if self.age >= FOOD_LIFETIME + FOOD_BLINK_TIME:
             self.removed = True
 
-    def draw(self, screen, view):
-        image = self.sprites.images[self.kind]
+    def image(self):
+        """The current image: white during the blink phases at the end of its life."""
         if self.age >= FOOD_LIFETIME:
             blink_phase = int((self.age - FOOD_LIFETIME) / FOOD_BLINK_INTERVAL)
             if blink_phase % 2 == 0:
-                image = self.sprites.white_images[self.kind]
-        screen.blit(image, view.to_screen(self.rect.x, self.rect.y))
-
-
-FOOD_SPREAD_STEP = 2  # map pixels between the spots tried when moving food off other food
-FOOD_SPREAD_MAX = 48  # farthest (map pixels) food is moved to find a free spot
-
-
-def free_spot(rect, others, allowed):
-    """The rect itself if it overlaps none of `others`, else the nearest shifted copy that
-    doesn't and for which `allowed(rect)` is true. If there is no such spot nearby, the rect
-    is left where it is."""
-    if rect.collidelist(others) == -1:
-        return rect
-    candidates = []
-    for dx in range(-FOOD_SPREAD_MAX, FOOD_SPREAD_MAX + 1, FOOD_SPREAD_STEP):
-        for dy in range(-FOOD_SPREAD_MAX, FOOD_SPREAD_MAX + 1, FOOD_SPREAD_STEP):
-            if dx * dx + dy * dy <= FOOD_SPREAD_MAX * FOOD_SPREAD_MAX:
-                candidates.append((dx * dx + dy * dy, dx, dy))
-    for _, dx, dy in sorted(candidates):
-        moved = rect.move(dx, dy)
-        if allowed(moved) and moved.collidelist(others) == -1:
-            return moved
-    return rect
-
-
-def maybe_drop_food(sprites, position, view, existing=(), rng=random):
-    """A new Food at position with FOOD_DROP_CHANCE, else None. If it would cover an
-    `existing` food item, it is shifted to the nearest spot that is entirely on path tiles,
-    clear of decor and not covering other food."""
-    if rng.random() >= FOOD_DROP_CHANCE:
-        return None
-    food = Food(sprites, position, rng)
-    food.rect = free_spot(food.rect, [other.rect for other in existing], view.is_clear_path)
-    return food
+                return self.sprites.white_images[self.kind]
+        return self.sprites.images[self.kind]

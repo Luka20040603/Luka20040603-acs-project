@@ -6,6 +6,8 @@ import random
 
 import pygame
 
+from animation import SPRITE_SCALE
+
 TILE_SIZE = 16
 
 MAP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Map")
@@ -125,42 +127,42 @@ GRASS = "."
 # columns and rows, so their edges lie on the 2 x 2-tile tower grid, and every lane has at
 # least one free grid cell on each side for towers.
 LEVEL_1_MAP = (
-    "................................................................",
-    "................................................................",
-    "................................................................",
-    "................................................................",
-    "................................................................",
-    "................................................................",
-    "################................................................",
-    "################................................................",
-    "################..................##################............",
-    "################..................##################............",
-    "............####..................##################............",
-    "............####..................##################............",
-    "............####..................####..........####............",
-    "............####..................####..........####............",
-    "............####..................####..........####............",
-    "............####..................####..........####............",
-    "............##########################..........####............",
-    "............##########################..........####............",
-    "............##########################..........####............",
-    "............##########################..........####............",
-    "......................####......................####............",
-    "......................####......................####............",
-    "......................####......................####............",
-    "......................####......................####............",
-    "......................####......................################",
-    "......................####......................################",
-    "......................####......................################",
-    "......................####......................################",
-    "##########################......................................",
-    "##########################......................................",
-    "##########################......................................",
-    "##########################......................................",
-    "................................................................",
-    "................................................................",
-    "................................................................",
-    "................................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "###############................................................",
+    "###############................................................",
+    "###############................................................",
+    "............###..................##################............",
+    "............###..................##################............",
+    "............###..................##################............",
+    "............###..................###............###............",
+    "............###..................###............###............",
+    "............###..................###............###............",
+    "............########################............###............",
+    "............########################............###............",
+    "............########################............###............",
+    ".....................###........................###............",
+    ".....................###........................###............",
+    ".....................###........................###............",
+    ".....................###........................###............",
+    ".....................###........................###............",
+    ".....................###........................###............",
+    ".....................###........................###############",
+    ".....................###........................###############",
+    ".....................###........................###############",
+    "########################.......................................",
+    "########################.......................................",
+    "########################.......................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
+    "...............................................................",
 )
 
 # Level 1 decor: (sprite name, tile column, tile row) of each sprite's top-left corner.
@@ -169,68 +171,68 @@ LEVEL_1_MAP = (
 # and mushrooms don't block and may be anywhere on grass.
 LEVEL_1_DECOR = (
     # Top-right meadow
-    ("oak_tree", 54, 0),
-    ("oak_tree", 58, 6),
-    ("small_tree", 58, 14),
+    ("oak_tree", 53, 0),
+    ("oak_tree", 57, 4),
+    ("small_tree", 58, 13),
     ("flower_bush_2", 54, 10),
     ("grass_tuft_1", 56, 18),
     ("flower_bush_3", 60, 20),
     # Top strip
-    ("small_tree", 12, 0),
+    ("small_tree", 17, 0),
     ("flower_bush_1", 6, 1),
-    ("grass_tuft_2", 20, 1),
-    ("oak_tree", 30, 0),
+    ("grass_tuft_2", 18, 3),
+    ("oak_tree", 25, 0),
     ("log", 38, 2),
-    ("small_tree", 44, 2),
+    ("small_tree", 44, 1),
     ("grass_tuft_3", 47, 1),
     # Pocket between the top lane and the merged lane
-    ("oak_tree", 20, 2),
-    ("rocks_tall", 26, 6),
-    ("stump", 18, 12),
+    ("oak_tree", 19, 0),
+    ("rocks_tall", 26, 7),
+    ("stump", 18, 10),
     ("mushroom", 36, 6),
     ("yellow_flowers", 30, 13),
     # Inside the bend of the merged lane
-    ("oak_tree", 41, 13),
-    ("rock", 44, 20),
-    ("grass_tuft_1", 42, 18),
+    ("oak_tree", 40, 12),
+    ("rock", 43, 20),
+    ("grass_tuft_1", 42, 19),
     # Left pocket between the two entering lanes
-    ("oak_tree", 0, 20),
+    ("oak_tree", -1, 17),
     ("rocks_large", 2, 14),
-    ("small_tree", 6, 13),
+    ("small_tree", 6, 12),
     ("mushroom", 8, 20),
-    ("small_rock", 2, 22),
-    ("stump", 16, 23),
+    ("small_rock", 4, 22),
+    ("stump", 16, 22),
     ("yellow_tulip", 14, 23),
-    ("red_tulip", 8, 26),
+    ("red_tulip", 8, 25),
     # Bottom middle field
-    ("oak_tree", 30, 28),
-    ("oak_tree", 34, 22),
+    ("oak_tree", 29, 26),
+    ("oak_tree", 33, 20),
     ("rocks_large", 38, 24),
-    ("small_tree", 40, 30),
+    ("small_tree", 40, 29),
     ("red_flowers", 26, 33),
     ("grass_tuft_2", 34, 33),
     ("yellow_flower", 44, 30),
     # Bottom right corner
-    ("rocks_tall", 58, 31),
+    ("rocks_tall", 58, 30),
     ("rock", 50, 32),
     ("log", 54, 33),
-    ("grass_tuft_3", 62, 30),
+    ("grass_tuft_3", 61, 30),
     # Bottom strip under the bottom lane
     ("small_rock", 10, 34),
     ("grass_tuft_1", 4, 34),
     # Leaf tufts spread over the grass (they sway in the breeze and don't block towers)
     ("grass_tuft_2", 36, 0),
-    ("grass_tuft_1", 28, 2),
+    ("grass_tuft_1", 30, 2),
     ("grass_tuft_3", 6, 4),
-    ("grass_tuft_2", 53, 4),
-    ("grass_tuft_3", 58, 4),
+    ("grass_tuft_2", 52, 4),
+    ("grass_tuft_3", 58, 3),
     ("grass_tuft_1", 4, 5),
     ("grass_tuft_3", 31, 5),
-    ("grass_tuft_2", 63, 5),
-    ("grass_tuft_3", 53, 10),
+    ("grass_tuft_2", 61, 3),
+    ("grass_tuft_3", 52, 10),
     ("grass_tuft_1", 10, 11),
     ("grass_tuft_2", 31, 11),
-    ("grass_tuft_1", 62, 11),
+    ("grass_tuft_1", 61, 11),
     ("grass_tuft_1", 29, 14),
     ("grass_tuft_3", 54, 20),
     ("grass_tuft_3", 40, 21),
@@ -254,12 +256,13 @@ LEVEL_1_DECOR = (
 # Level 1 enemy routes: waypoints (tile column, row) along the middle of each lane (lane
 # centres lie between two tiles, hence the halves). They start and end just off the map, so
 # enemies walk in from the left and out on the right.
-_LEVEL_1_SHARED_ROUTE = ((35.5, 17.5), (35.5, 9.5), (49.5, 9.5), (49.5, 25.5), (66, 25.5))
+# Waypoints are the middle tiles of the 3-tile lanes (path_to_map_pixels adds half a tile).
+_LEVEL_1_SHARED_ROUTE = ((34, 16), (34, 10), (49, 10), (49, 25), (65, 25))
 LEVEL_1_PATHS = (
     # Top lane, then down into the merged lane
-    ((-2, 7.5), (13.5, 7.5), (13.5, 17.5)) + _LEVEL_1_SHARED_ROUTE,
+    ((-2, 7), (13, 7), (13, 16)) + _LEVEL_1_SHARED_ROUTE,
     # Bottom lane, then up into the merged lane
-    ((-2, 29.5), (23.5, 29.5), (23.5, 17.5)) + _LEVEL_1_SHARED_ROUTE,
+    ((-2, 28), (22, 28), (22, 16)) + _LEVEL_1_SHARED_ROUTE,
 )
 
 # Every playable level, in the order shown on the level select screen.
@@ -345,23 +348,25 @@ def load_decor_sprites():
     return sprites
 
 
+def decor_rect(column, row, rect):
+    """Map-pixel rect of `rect` (in sprite pixels) of a decor sprite whose top-left is at tile
+    (column, row); decor is drawn at SPRITE_SCALE, so 1 sprite pixel = SPRITE_SCALE map pixels."""
+    x, y, width, height = rect
+    left, top = column * TILE_SIZE + round(x * SPRITE_SCALE), row * TILE_SIZE + round(y * SPRITE_SCALE)
+    return pygame.Rect(left, top, round((x + width) * SPRITE_SCALE) - round(x * SPRITE_SCALE),
+                       round((y + height) * SPRITE_SCALE) - round(y * SPRITE_SCALE))
+
+
 def decor_base_y(name, row, sprite):
     """Map y of the decor's base line, used to sort it against other objects."""
-    top = row * TILE_SIZE
     if name in DECOR_COLLIDERS:
-        x, y, width, height = DECOR_COLLIDERS[name]
-        return top + y + height
-    return top + sprite.get_bounding_rect().bottom
+        return decor_rect(0, row, DECOR_COLLIDERS[name]).bottom
+    return decor_rect(0, row, sprite.get_bounding_rect()).bottom
 
 
 def decor_colliders(decor):
     """Return map-space rects that block movement (tree trunks and rock bases)."""
-    rects = []
-    for name, column, row in decor:
-        if name in DECOR_COLLIDERS:
-            x, y, width, height = DECOR_COLLIDERS[name]
-            rects.append(pygame.Rect(column * TILE_SIZE + x, row * TILE_SIZE + y, width, height))
-    return rects
+    return [decor_rect(column, row, DECOR_COLLIDERS[name]) for name, column, row in decor if name in DECOR_COLLIDERS]
 
 
 # Trees only block tower placement around their trunk (plus this margin, in map pixels
@@ -379,10 +384,10 @@ def decor_placement_blockers(decor):
         if name not in DECOR_COLLIDERS:
             continue
         if name in TREE_DECOR:
-            rect = pygame.Rect(DECOR_COLLIDERS[name]).inflate(2 * TREE_PLACEMENT_MARGIN, 2 * TREE_PLACEMENT_MARGIN)
+            rect = decor_rect(column, row, DECOR_COLLIDERS[name]).inflate(2 * TREE_PLACEMENT_MARGIN, 2 * TREE_PLACEMENT_MARGIN)
         else:
-            rect = sprites[name].get_bounding_rect()
-        rects.append(rect.move(column * TILE_SIZE, row * TILE_SIZE))
+            rect = decor_rect(column, row, sprites[name].get_bounding_rect())
+        rects.append(rect)
     return rects
 
 
@@ -457,7 +462,7 @@ def draw_ground(level_map):
     return ground
 
 
-VIEW_ROWS = 18  # tiles shown from top to bottom of the screen (the view is zoomed to this)
+VIEW_ROWS = 21  # tiles shown from top to bottom of the screen (the view is zoomed to this)
 
 
 class LevelView:
@@ -479,7 +484,7 @@ class LevelView:
         self.colliders = decor_colliders(decor) + [rect.inflate(-2 * POND_COLLIDER_INSET, -2 * POND_COLLIDER_INSET) for rect in pond_rects]
         self.placement_blockers = decor_placement_blockers(decor) + pond_rects
         sprites = load_decor_sprites()
-        self.decor_rects = [sprites[name].get_bounding_rect().move(column * TILE_SIZE, row * TILE_SIZE) for name, column, row in decor]
+        self.decor_rects = [decor_rect(column, row, sprites[name].get_bounding_rect()) for name, column, row in decor]
 
         screen_width, screen_height = screen_size
         self.scale = screen_height / (view_rows * TILE_SIZE)
@@ -493,6 +498,7 @@ class LevelView:
 
         sprites = load_decor_sprites()
         scaled_frames = {}
+        sprite_scale = self.scale * SPRITE_SCALE  # screen pixels per decor sprite pixel
         # (base y in map pixels, scaled frames, map position of the frames' top-left, sway phase)
         self.decor = []
         for name, column, row in decor:
@@ -500,15 +506,15 @@ class LevelView:
             amplitude, pivot = SWAY_DECOR.get(name, (0, None))
             if name not in scaled_frames:
                 if amplitude and pivot != LEAVES:
-                    scaled_frames[name] = tree_sway_frames(sprite, self.scale, amplitude, pivot)
+                    scaled_frames[name] = tree_sway_frames(sprite, sprite_scale, amplitude, pivot)
                 else:
                     frames = sway_frames(sprite, amplitude, pivot) if amplitude else [sprite]
                     scaled_frames[name] = [
-                        pygame.transform.scale(f, (round(f.get_width() * self.scale), round(f.get_height() * self.scale)))
+                        pygame.transform.scale(f, (round(f.get_width() * sprite_scale), round(f.get_height() * sprite_scale)))
                         for f in frames
                     ]
             # The frames' side padding, in map pixels.
-            pad = (scaled_frames[name][0].get_width() / self.scale - sprite.get_width()) / 2
+            pad = (scaled_frames[name][0].get_width() / self.scale - sprite.get_width() * SPRITE_SCALE) / 2
             map_pos = (column * TILE_SIZE - pad, row * TILE_SIZE)
             period = SWAY_PERIOD if pivot == LEAVES else TREE_SWAY_PERIOD
             # A phase from the position: pieces sway out of step, the same way on every run.
@@ -584,10 +590,12 @@ class LevelView:
             screen.blit(frames[ripple_frame], self.to_screen(*position))
         for overlay in ground_overlays:
             overlay.draw(screen, self)
-        drawables = [(base_y, 0, image, self.to_screen(*pos)) for base_y, image, pos in self.decor_images()]
-        drawables += [(actor.base_y, 1, actor, None) for actor in actors]
+        # On equal base y, decor is drawn after actors: towers and buildings stand on grid lines,
+        # which tree bases often share, and a canopy must stay in front of them.
+        drawables = [(base_y, 1, image, self.to_screen(*pos)) for base_y, image, pos in self.decor_images()]
+        drawables += [(actor.base_y, 0, actor, None) for actor in actors]
         for _, kind, item, pos in sorted(drawables, key=lambda entry: (entry[0], entry[1])):
-            if kind == 0:
+            if kind == 1:
                 screen.blit(item, pos)
             else:
                 item.draw(screen, self)

@@ -15,7 +15,7 @@ ARROW_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Player", "Soldier", "Arrow(projectile)",
     "Arrow01(32x32).png",
 )  # points right
-ARROW_SCALE = 0.6  # drawn smaller than the soldier's pixel scale (19 x 7 image -> about 11 x 4 map pixels)
+ARROW_SCALE = 0.9  # 0.6 of the soldier's pixel scale, which is 1.5 (19 x 7 image -> about 17 x 6 map pixels)
 
 # Impact smoke shared with the crossbow tower's bolts (64 x 64 frames, drawn at half size
 # like the rest of the tower pack).
@@ -26,7 +26,7 @@ IMPACT_FILE = os.path.join(
 IMPACT_FRAME_SIZE = 64
 IMPACT_FRAMES = 5  # the sheet's 6th frame is empty
 IMPACT_FPS = 12
-IMPACT_SCALE = 0.5
+IMPACT_SCALE = 0.75  # half size, times the sprite scale (1.5)
 
 
 def load_arrow_image():

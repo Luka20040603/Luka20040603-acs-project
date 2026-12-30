@@ -41,6 +41,7 @@ class HealthBar:
         self.hearts = [self.scaled(hearts.subsurface((i * size, 0, size, size))) for i in range(HEART_FRAMES)]
         margin = round(screen_rect.height * HUD_MARGIN_RATIO)
         self.position = (margin, margin)
+        self.rect = self.frame.get_rect(topleft=self.position)
         self.cached_fill = (None, None)  # (health fraction, scaled fill image)
 
     def scaled(self, image):
@@ -119,10 +120,19 @@ class CoinCounter:
             midtop=(round(x + (heart_x + heart_width / 2) * scale), round(y + (heart_y + heart_height) * scale) + self.gap)
         )
 
+    def number_rect(self, coins):
+        """The coin count's text and where it is drawn."""
+        number = render_outlined_text(self.font, str(coins), COIN_TEXT_COLOR)
+        return number, number.get_rect(midleft=(self.coin_rect.right + self.gap, self.coin_rect.centery))
+
+    def rect(self, coins):
+        """The screen area of the coin and the count."""
+        return self.coin_rect.union(self.number_rect(coins)[1])
+
     def draw(self, screen, coins):
         screen.blit(self.coin, self.coin_rect)
-        number = render_outlined_text(self.font, str(coins), COIN_TEXT_COLOR)
-        screen.blit(number, number.get_rect(midleft=(self.coin_rect.right + self.gap, self.coin_rect.centery)))
+        number, rect = self.number_rect(coins)
+        screen.blit(number, rect)
 
 
 class TowerBar:
@@ -169,6 +179,7 @@ class TowerBar:
             icon = pygame.transform.scale(image, (icon_width, icon_height))
             self.icons[name] = icon
             self.disabled_icons[name] = greyed_out(icon)
+        self.rect = pygame.Rect(left, top, total_width, slot_height)  # the whole bar
 
     def slot_at(self, position):
         """The tower type whose slot is at a screen position, or None."""
@@ -177,9 +188,23 @@ class TowerBar:
                 return name
         return None
 
-    def draw(self, screen, coins):
+    def draw(self, screen, coins, opacity=1.0):
+        """Draw the slots; `opacity` (0-1) fades the whole bar (see Game.update_tower_bar)."""
+        if opacity <= 0:
+            return
+        if opacity < 1:
+            # Drawn on its own surface first, so overlapping parts don't show through each other.
+            layer = pygame.Surface(self.rect.size, pygame.SRCALPHA)
+            self.draw_slots(layer, coins, (-self.rect.x, -self.rect.y))
+            layer.set_alpha(round(255 * opacity))
+            screen.blit(layer, self.rect)
+        else:
+            self.draw_slots(screen, coins, (0, 0))
+
+    def draw_slots(self, screen, coins, offset):
         inset = round(SLOT_TEXT_INSET * self.scale)
         for name, rect in self.slots.items():
+            rect = rect.move(offset)
             affordable = coins >= self.costs[name]
             screen.blit(self.slot_background, rect)
             icon = self.icons[name] if affordable else self.disabled_icons[name]

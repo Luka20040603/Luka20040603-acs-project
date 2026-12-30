@@ -14,14 +14,14 @@ ENEMY_TYPES = {
     "blood_monster": {
         "folder": os.path.join("Blood Monster_A", "Blood Monster_A with shadows"),
         "prefix": "Blood Monster_A",
-        "anchor": (52, 58),
+        "anchor": (51.5, 58),  # x: the middle of its ground shadow, so it walks centred on the path
         "fps": {"walk": 10, "idle": 8, "attack": 12, "hurt": 12, "death": 8},
         "hit_frame": 4,  # frame of the attack where the hit lands
     },
     "demon": {
         "folder": os.path.join("Demon_A", "Demon_A with shadows"),
         "prefix": "Demon_A",
-        "anchor": (53, 58),
+        "anchor": (50.5, 58),  # x: the middle of its ground shadow (the scythe makes the sprite lopsided)
         "fps": {"walk": 10, "idle": 8, "attack": 12, "hurt": 12, "death": 8},
         "hit_frame": 4,
     },
@@ -30,10 +30,10 @@ ENEMY_TYPES = {
 ENEMY_ANIMATION_FILES = {"walk": "Walk", "idle": "Idle", "attack": "Attack01", "hurt": "Hurt", "death": "Death"}
 
 ENEMY_SPEED = 32  # map pixels per second (2 tiles per second)
-ENEMY_ATTACK_RANGE = 18  # map pixels between feet; the enemy stops and attacks the player this close
+ENEMY_ATTACK_RANGE = 27  # map pixels between feet; the enemy stops and attacks the player this close
 ENEMY_HEALTH = 100  # 4 hits of 25 (sword, arrow or tower bolt)
 ENEMY_DAMAGE = 25  # player health lost per enemy hit (a quarter of the player's health)
-ENEMY_HIT_REACH = ENEMY_ATTACK_RANGE + 8  # the hit still lands if the player stepped back a bit
+ENEMY_HIT_REACH = ENEMY_ATTACK_RANGE + 12  # the hit still lands if the player stepped back a bit
 # After each attack the enemy stands idle this long before it can attack (or walk) again,
 # so the soldier can recover from his hurt animation and land his next sword hit.
 ENEMY_ATTACK_PAUSE = 0.75
@@ -70,6 +70,7 @@ class Enemy:
         self.state = "walk"  # walk, attack, idle (pause after an attack), hurt or death
         self.animation_time = 0.0
         self.health = ENEMY_HEALTH
+        self.one_shot = False  # One Shot Kill cheat: any hit kills (set by Game.update_level)
         self.removed = False  # set when it has left the map or finished dying
         self.died = False  # removed because its death animation finished (not by leaving the map)
         self.attack_hit_done = False  # the current attack has reached its hit frame
@@ -80,7 +81,7 @@ class Enemy:
 
     @property
     def body_y(self):
-        return self.y - 8
+        return self.y - 12
 
     @property
     def targetable(self):
@@ -99,7 +100,7 @@ class Enemy:
         """
         if not self.targetable:
             return
-        self.health -= damage
+        self.health -= self.health if self.one_shot else damage
         if self.health <= 0:
             self.set_state("death")
         elif interrupts_attack or self.state != "attack":

@@ -14,11 +14,12 @@ COIN_FILE = os.path.join(
 )
 COIN_FRAME = 16  # the strip is 8 frames of 16 x 16
 COIN_FPS = 10  # one spin takes 0.8 s
-COIN_SCALE = 0.5  # drawn at half the map scale (8 x 8 map pixels, 10 x 10 with the outline)
+COIN_SCALE = 0.75  # half the sprite scale (1.5): 12 x 12 map pixels, 15 x 15 with the outline
 # Dark outline like the other sprites: 2 image pixels wide, which is 1 map pixel at COIN_SCALE.
 COIN_OUTLINE_COLOR = (20, 16, 18)  # the crossbow's outline colour
 COIN_OUTLINE_WIDTH = 2
 
+COIN_DROP_CHANCE = 0.10  # chance that a killed enemy drops a coin
 COIN_FLY_TIME = 0.4  # seconds from the body to the ground
 COIN_FLY_HEIGHT = 10  # map pixels at the top of the hop
 COIN_FLY_DISTANCE = (10, 18)  # map pixels between the body and where the coin lands
@@ -71,10 +72,12 @@ class Coin:
     """A coin that hops from `position` (a dead enemy's feet, map pixels) to a nearby clear spot
     on the path, then spins there until it is picked up or its time runs out."""
 
-    def __init__(self, sprites, position, view, rng=random):
+    def __init__(self, sprites, position, view, rng=random, landing=None):
+        """`landing`: where it lands (bottom centre, map pixels); by default a clear spot on
+        the path near `position` (see choose_landing)."""
         self.sprites = sprites
         self.start = position
-        self.landing = self.choose_landing(position, view, rng)
+        self.landing = landing if landing is not None else self.choose_landing(position, view, rng)
         self.x, self.y = position  # ground position (bottom centre), map pixels
         self.height = 0.0  # map pixels above the ground while flying
         self.time = 0.0  # seconds since it was dropped

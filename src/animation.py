@@ -7,6 +7,9 @@ import os
 import pygame
 
 FRAME_SIZE = 100  # character animation strips are rows of 100 x 100 cells
+# Every sprite on the map (characters, towers, decor, projectiles, drops, markers) is drawn this
+# much bigger than the ground tiles: 1 sprite pixel = SPRITE_SCALE map pixels.
+SPRITE_SCALE = 1.5
 SCALE_CACHE_SIZE = 4  # scales remembered by @remember_scales (close-up and zoomed out, for two window sizes)
 
 
@@ -43,8 +46,9 @@ class SpriteSheet:
     every frame. Call `set_scale` with the level's scale before drawing.
     """
 
-    def __init__(self, directory, animations, frame_anchor):
-        """`animations` maps name -> (file, frames per second)."""
+    def __init__(self, directory, animations, frame_anchor, pad_top=0):
+        """`animations` maps name -> (file, frames per second). `pad_top` adds empty rows
+        above the shared box (room for frames that are shifted up)."""
         self.fps = {name: fps for name, (_, fps) in animations.items()}
 
         strips = {}
@@ -58,6 +62,7 @@ class SpriteSheet:
             for frame in frames:
                 box = frame.get_bounding_rect()
                 crop = box if crop is None else crop.union(box)
+        crop = pygame.Rect(crop.x, crop.y - pad_top, crop.width, crop.height + pad_top)
 
         self.native_frames = {name: [f.subsurface(crop).copy() for f in strip] for name, strip in strips.items()}
         self.native_anchor = (frame_anchor[0] - crop.x, frame_anchor[1] - crop.y)
@@ -96,10 +101,11 @@ class SpriteSheet:
 
     @remember_scales
     def set_scale(self, scale):
-        """Scale every frame to the level's on-screen size, facing both ways."""
+        """Scale every frame to the level's on-screen size (times SPRITE_SCALE), facing both ways."""
         if scale == self.scale:
             return
         self.scale = scale
+        scale *= SPRITE_SCALE
         self.frames = {}
         for name, frames in self.native_frames.items():
             scaled = [

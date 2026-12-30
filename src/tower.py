@@ -1,13 +1,15 @@
 """Towers: the sprites of a tower type, placed towers that shoot, their bolts, and placement checks."""
 
+import functools
 import math
 import os
 
 import pygame
 
-from animation import angle_toward, remember_scales, rotate_offset, rotated
+from animation import SPRITE_SCALE, angle_toward, remember_scales, rotate_offset, rotated
 from level import PATH, TILE_SIZE
 from projectile import ARROW_DAMAGE
+from text import render_outlined_text
 
 TOWER_PACK_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Foozle_2DS0017_Spire_TowerPack_1"
@@ -16,7 +18,7 @@ _WEAPONS_DIR = os.path.join("Towers Weapons", "Tower 01", "Spritesheets")
 CUSTOM_TOWERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Custom")
 
 # Tower types. Sheets are horizontal strips of equal frames; sprites point up. Bases, weapons
-# and projectiles are at map pixel size (1 image pixel = 1 map pixel; projectiles are drawn at
+# and projectiles are drawn at SPRITE_SCALE (1 image pixel = 1.5 map pixels; projectiles are drawn at
 # projectile_scale); the impact is the tower pack's, drawn at impact_scale.
 # Ballista: the cannon's base, crossbow and bolt drawn pixel by pixel.
 # Cannon: generated with PixelLab after Inspiration/Tower 2 inspiration image.png; the base
@@ -95,10 +97,18 @@ TOWER_TYPES = {
     },
 }
 
-FOOTPRINT_TILES = (2, 2)  # tiles a tower occupies (columns, rows)
+# Tiles a tower occupies (columns, rows): its 32 px wide base drawn at SPRITE_SCALE is 48 map px.
+FOOTPRINT_TILES = (3, 3)
 # Towers are placed on a grid of cells the size of one footprint, aligned to the map's top-left
-# (level 1's 32 x 18 tiles make 16 x 9 cells). While placing, lines around buildable cells show.
+# (level 1's 63 x 36 tiles make 21 x 12 cells). While placing, lines around buildable cells show.
 GRID_CELL_TILES = FOOTPRINT_TILES
+# A placed tower is a construction site for this many seconds before it is ready.
+BUILD_TIME = 10.0
+# The construction site (drawn after Inspiration/tower buillding.png), 32 x 32 like a tower base.
+CONSTRUCTION_FILE = os.path.join(CUSTOM_TOWERS_DIR, "Construction.png")
+BUILD_TIMER_HEIGHT = 8  # countdown font size, in map pixels
+BUILD_TIMER_OUTLINE = 1  # countdown outline width, in map pixels
+BUILD_TIMER_COLOR = (255, 255, 255)
 GRID_LINE_COLOR = (255, 255, 255)
 GRID_LINE_ALPHA = 90
 
@@ -139,6 +149,17 @@ def tinted(image, color, alpha):
     copy.fill((*color, 255), special_flags=pygame.BLEND_RGBA_MULT)
     copy.set_alpha(alpha)
     return copy
+
+
+# Demolish mode: every tower gets a translucent overlay, red for the one under the mouse.
+DEMOLISH_OVERLAY = (255, 255, 255, 110)
+DEMOLISH_HOVER_OVERLAY = (255, 60, 60, 140)
+
+
+@functools.lru_cache(maxsize=512)
+def silhouette(image, color):
+    """The opaque pixels of `image` filled with `color` (r, g, b, alpha), cached per surface."""
+    return pygame.mask.from_surface(image).to_surface(setcolor=color, unsetcolor=(0, 0, 0, 0))
 
 
 def greyed_out(image):
@@ -196,6 +217,7 @@ class TowerSprite:
         self.native_impact_frames = split_strip(
             load_image(tower_type["impact_file"]), tower_type["impact_frame"], tower_type["impact_frames"]
         )
+        self.native_construction = load_image(CONSTRUCTION_FILE)
         self.scale = None
 
     @remember_scales
@@ -203,6 +225,7 @@ class TowerSprite:
         if scale == self.scale:
             return
         self.scale = scale
+        scale *= SPRITE_SCALE
         self.image = scale_image(self.native_image, scale)
         self.base = scale_image(self.native_base, scale)
         self.anchor = (self.native_anchor[0] * scale, self.native_anchor[1] * scale)
@@ -213,12 +236,13 @@ class TowerSprite:
         self.projectile_frames = [scale_image(frame, projectile_scale) for frame in self.native_projectile_frames]
         impact_scale = scale * self.tower_type["impact_scale"]
         self.impact_frames = [scale_image(frame, impact_scale) for frame in self.native_impact_frames]
+        self.construction = scale_image(self.native_construction, scale)
 
     def weapon_position(self, footprint):
         """Map-pixel position of the weapon pivot of a tower standing on `footprint`."""
         return (
-            footprint.centerx + self.native_platform[0] - self.native_anchor[0],
-            footprint.bottom + self.native_platform[1] - self.native_anchor[1],
+            footprint.centerx + (self.native_platform[0] - self.native_anchor[0]) * SPRITE_SCALE,
+            footprint.bottom + (self.native_platform[1] - self.native_anchor[1]) * SPRITE_SCALE,
         )
 
     def topleft(self, view, footprint):
@@ -229,6 +253,9 @@ class TowerSprite:
 
     def draw(self, screen, view, footprint, image=None):
         screen.blit(image or self.image, self.topleft(view, footprint))
+
+    def create(self, footprint):
+        return Tower(self, footprint)
 
 
 def footprint_at(column, row):
@@ -316,6 +343,20 @@ class Tower:
         self.animation_time = 0.0
         self.bolt_released = False
         self.cooldown = 0.0
+        self.overlay = None  # colour drawn over the tower in demolish mode
+        self.build_time_left = BUILD_TIME  # a construction site until this reaches 0
+
+    @property
+    def building(self):
+        return self.build_time_left > 0
+
+    def countdown(self):
+        """Seconds shown above the tower (see BuildTimer), or None for no countdown."""
+        return self.build_time_left if self.building else None
+
+    def construction_rect(self, view):
+        """Screen rect of the construction site: its bottom centre on the footprint's bottom centre."""
+        return self.sprite.construction.get_rect(midbottom=view.to_screen(self.footprint.centerx, self.footprint.bottom))
 
     @property
     def base_y(self):
@@ -345,7 +386,8 @@ class Tower:
     def loaded_bolt_position(self):
         """Map-pixel point where the projectile starts (the bolt lying on the crossbow, the
         cannon's muzzle), turned with the weapon."""
-        dx, dy = rotate_offset(*self.tower_type["projectile_rest"], self.angle)
+        rest_x, rest_y = self.tower_type["projectile_rest"]
+        dx, dy = rotate_offset(rest_x * SPRITE_SCALE, rest_y * SPRITE_SCALE, self.angle)
         return self.weapon_x + dx, self.weapon_y + dy
 
     def loaded(self):
@@ -386,6 +428,9 @@ class Tower:
         return None
 
     def update(self, dt, enemies, projectiles):
+        if self.building:
+            self.build_time_left = max(0.0, self.build_time_left - dt)
+            return  # a construction site doesn't shoot
         self.cooldown = max(0.0, self.cooldown - dt)
         if not self.firing:
             if self.tower_type.get("turn_speed") is None:
@@ -415,7 +460,10 @@ class Tower:
             self.firing = False
 
     def images(self, view):
-        """The base, the weapon and (while loaded) the bolt, as (surface, screen top-left) pairs."""
+        """The base, the weapon and (while loaded) the bolt, as (surface, screen top-left) pairs;
+        while building, only the construction site."""
+        if self.building:
+            return [(self.sprite.construction, self.construction_rect(view).topleft)]
         images = [(self.sprite.base, self.sprite.topleft(view, self.footprint))]
         frame = (self.weapon_frame() or 0) if self.firing else 0
         weapon = rotated(self.sprite.weapon_frames[frame], self.angle)
@@ -428,6 +476,35 @@ class Tower:
     def draw(self, screen, view):
         for image, topleft in self.images(view):
             screen.blit(image, topleft)
+            if self.overlay:
+                screen.blit(silhouette(image, self.overlay), topleft)
+
+    def is_under(self, view, screen_pos):
+        """True if `screen_pos` is on one of the tower's opaque pixels or inside its footprint."""
+        if self.footprint.collidepoint(view.to_map(screen_pos)):
+            return True
+        for image, (left, top) in self.images(view):
+            x, y = screen_pos[0] - left, screen_pos[1] - top
+            if 0 <= x < image.get_width() and 0 <= y < image.get_height() and image.get_at((x, y)).a:
+                return True
+        return False
+
+
+class BuildTimer:
+    """A tower's countdown (`Tower.countdown()`, rounded up) above it, drawn as an overlay:
+    the build time of a construction site, or a food table's time to its next food."""
+
+    def __init__(self, tower, font):
+        self.tower = tower
+        self.font = font  # sized for the current view (see Game.build_current_level)
+
+    def draw(self, screen, view):
+        outline = max(1, round(BUILD_TIMER_OUTLINE * view.scale))
+        text = render_outlined_text(self.font, str(math.ceil(self.tower.countdown())), BUILD_TIMER_COLOR, width=outline)
+        # Above the construction site, or above a finished building that is taller (a windmill).
+        tops = [topleft[1] for _, topleft in self.tower.images(view)]
+        top = min([self.tower.construction_rect(view).top, *tops]) - round(view.scale)
+        screen.blit(text, text.get_rect(midbottom=(view.to_screen(self.tower.footprint.centerx, 0)[0], top)))
 
 
 class Bolt:

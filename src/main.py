@@ -4,23 +4,28 @@ Entry point of the game: opens the game window locked to 60 FPS and shows
 the main menu and the options screen.
 """
 
+import math
 import os
 import random
 
 import pygame
 
 from enemy import EnemySpawner, load_enemy_sheets
-from coin import Coin, CoinSprites
-from food import FOOD_HEAL, FoodSprites, maybe_drop_food
-from marker import MARKER_COVER_FRACTION, EnemyArrow, PlayerMarker, covered_fraction
-from level import LEVELS, TILE_SIZE, VIEW_ROWS, LevelView, path_to_map_pixels
+from coin import COIN_DROP_CHANCE, Coin, CoinSprites
+from food import FOOD_HEAL, FoodSprites
+from marker import MARKER_COVER_FRACTION, EnemyArrow, HiddenOutline, PlayerMarker, covered_fraction, hidden_outline
+from level import LEVELS, TILE_SIZE, LevelView, path_to_map_pixels
 from hud import CoinCounter, HealthBar, TowerBar
+from building import BUILDING_TYPES, BuildingSprite, EatPrompt, FloatingFood, reachable_tiles
 from player import PLAYER_MAX_HEALTH, Player
 from tower import (
+    BUILD_TIMER_HEIGHT,
+    DEMOLISH_HOVER_OVERLAY,
+    DEMOLISH_OVERLAY,
     TOWER_TYPES,
+    BuildTimer,
     GridOverlay,
     PlacementPreview,
-    Tower,
     TowerSprite,
     buildable_cells,
     can_place,
@@ -54,7 +59,7 @@ MAIN_MENU_LAYERS = (
 TITLE_COLOR = (230, 230, 230)
 BUTTON_TEXT_COLOR = (230, 230, 230)
 
-BUTTON_LABELS = ("Start", "Options", "Exit")
+BUTTON_LABELS = ("Start", "Options", "Cheats", "Exit")
 PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
 GAME_OVER_BUTTON_LABELS = ("Try Again", "Exit")
 # Level select screen: one button per level, then Back.
@@ -66,6 +71,14 @@ OPTION_ROWS = (
     ("show_fps", "Show FPS"),
     ("music_volume", "Music Volume"),
 )
+# Cheats screen rows (only reachable from the main menu): (key in Game.cheats, label).
+# Cheats are on for the rest of the session (they are not saved in settings.json).
+CHEAT_ROWS = (
+    ("infinite_money", "Infinite Money"),
+    ("one_shot_kill", "One Shot Kill"),
+    ("instant_build", "Instant Build"),
+)
+INFINITE_MONEY_TEXT = "INF"  # shown by the coin counter while Infinite Money is on
 # Every value an option can show; used to size the space between the arrows.
 OPTION_VALUE_SAMPLES = ("Fullscreen", "Windowed", "On", "Off", "100%")
 VOLUME_STEP = 1
@@ -74,9 +87,12 @@ FPS_COUNTER_MARGIN = 10
 
 MAIN_MENU = "main_menu"
 OPTIONS = "options"
+CHEATS = "cheats"
 LEVEL = "level"
 PAUSED = "paused"
 PLACING = "placing"  # the game is frozen while the player places a bought tower
+DEMOLISHING = "demolishing"  # the game is frozen while the player removes towers (X) for a refund
+MODE_TITLES = {PLACING: "BUILD MODE", DEMOLISHING: "DEMOLISH MODE"}  # shown at the top of the screen
 GAME_OVER = "game_over"  # the player's health ran out
 LEVEL_SELECT = "level_select"
 
@@ -122,15 +138,16 @@ class OptionRow:
         self.row_rect = row_rect
 
 
-def create_options_layout(screen_rect, font):
-    """Return (option rows, back button rect) for the options screen.
+def create_options_layout(screen_rect, font, option_rows=OPTION_ROWS):
+    """Return (option rows, back button rect) for the options screen (or, with `option_rows`
+    = CHEAT_ROWS, the cheats screen).
 
     Labels form a left column and the "< value >" controls a right column; the
     whole block is centered on the screen, with Back centered below it.
     """
-    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(OPTION_ROWS) + 1)
+    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(option_rows) + 1)
 
-    label_width = max(font.size(label)[0] for _, label in OPTION_ROWS)
+    label_width = max(font.size(label)[0] for _, label in option_rows)
     column_gap = slot_height
     padding = font.size(" ")[0]
     left_arrow_width = font.size("<")[0]
@@ -143,7 +160,7 @@ def create_options_layout(screen_rect, font):
     control_left = left + label_width + column_gap
 
     rows = []
-    for index, (key, label) in enumerate(OPTION_ROWS):
+    for index, (key, label) in enumerate(option_rows):
         center_y = top + index * (slot_height + spacing) + slot_height // 2
 
         label_rect = pygame.Rect((0, 0), font.size(label))
@@ -160,7 +177,7 @@ def create_options_layout(screen_rect, font):
     back_rect = pygame.Rect((0, 0), font.size("Back"))
     back_rect.center = (
         screen_rect.centerx,
-        top + len(OPTION_ROWS) * (slot_height + spacing) + slot_height // 2,
+        top + len(option_rows) * (slot_height + spacing) + slot_height // 2,
     )
     return rows, back_rect
 
@@ -169,8 +186,8 @@ def option_value_text(key, settings):
     """Return the text shown between the arrows for an option."""
     if key == "fullscreen":
         return "Fullscreen" if settings["fullscreen"] else "Windowed"
-    if key == "show_fps":
-        return "On" if settings["show_fps"] else "Off"
+    if isinstance(settings[key], bool):  # Show FPS and the cheats
+        return "On" if settings[key] else "Off"
     return f"{settings['music_volume']}%"
 
 
@@ -244,7 +261,10 @@ def draw_fps_counter(screen, font, fps):
 
 
 ZOOM_TIME = 0.4  # seconds to zoom between the close-up camera and the whole map
-HUD_REFERENCE_ROWS = VIEW_ROWS  # the HUD is sized as if the map were this many tiles tall
+# HUD parts fade out while the grid cell being built on or demolished is under them (so the
+# tiles there can be seen and clicked) and fade back in once it has moved away.
+HUD_FADE_TIME = 0.2  # seconds for a full fade out or in
+HUD_REFERENCE_ROWS = 18  # the HUD is sized as if the map were this many tiles tall
 
 class Game:
     """Owns the window, the settings and the current screen."""
@@ -267,9 +287,12 @@ class Game:
         self.towers = []
         self.coins = 0
         self.placing_tower = None  # tower type being placed, in the PLACING scene
+        # 1 = shown, 0 = faded out: the tower bar, the health bar with the coin counter, and
+        # the mode title (see update_hud_fade).
+        self.hud_opacity = {"tower_bar": 1.0, "status": 1.0, "title": 1.0}
         self.grid_overlay = None  # lines around the buildable cells, shown while placing
-        self.food = []
         self.food_sprites = None
+        self.cheats = {key: False for key, _ in CHEAT_ROWS}  # set on the main menu's Cheats screen
         self.dropped_coins = []
         self.coin_sprites = None
         # 0 = close-up camera, 1 = whole map. It eases toward 1 while Space is held (the soldier
@@ -315,6 +338,7 @@ class Game:
         self.game_over_buttons = create_menu_buttons(screen_rect, self.button_font, GAME_OVER_BUTTON_LABELS)
         self.level_select_buttons = create_menu_buttons(screen_rect, self.button_font, LEVEL_SELECT_LABELS)
         self.option_rows, self.back_rect = create_options_layout(screen_rect, self.button_font)
+        self.cheat_rows, self.cheats_back_rect = create_options_layout(screen_rect, self.button_font, CHEAT_ROWS)
         self.build_current_level()
         self.pause_overlay = pygame.Surface(screen_rect.size, pygame.SRCALPHA)
         self.pause_overlay.fill(PAUSE_OVERLAY_COLOR)
@@ -326,14 +350,26 @@ class Game:
         args = (level["map"], level["decor"], self.screen.get_size(), level.get("ponds", ()))
         self.close_view = LevelView(*args)
         self.overview = LevelView(*args, view_rows=len(level["map"]))
-        if self.tower_sprites is None:
-            self.tower_sprites = {name: TowerSprite(tower_type) for name, tower_type in TOWER_TYPES.items()}
         if self.food_sprites is None:
             self.food_sprites = FoodSprites()
+        if self.tower_sprites is None:
+            # Towers, then non-combat buildings: one tower bar slot each.
+            self.tower_sprites = {name: TowerSprite(tower_type) for name, tower_type in TOWER_TYPES.items()}
+            self.tower_sprites.update(
+                {
+                    name: BuildingSprite(name, building_type, self.food_sprites)
+                    for name, building_type in BUILDING_TYPES.items()
+                }
+            )
         if self.coin_sprites is None:
             self.coin_sprites = CoinSprites()
         self.use_view(self.overview if self.zoom > 0 else self.close_view)
-        costs = {name: tower_type["cost"] for name, tower_type in TOWER_TYPES.items()}
+        # Countdown font above construction sites, one per view so it scales with the map.
+        self.build_timer_fonts = {
+            view.scale: pygame.font.Font(MAIN_MENU_FONT, round(BUILD_TIMER_HEIGHT * view.scale))
+            for view in (self.close_view, self.overview)
+        }
+        costs = {name: sprite.tower_type["cost"] for name, sprite in self.tower_sprites.items()}
         # The HUD keeps the size it had with the old 18-row map, whatever the map's own scale.
         hud_scale = self.screen.get_height() / (HUD_REFERENCE_ROWS * TILE_SIZE)
         self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, hud_scale)
@@ -359,11 +395,72 @@ class Game:
     def space_held(self):
         return bool(pygame.key.get_pressed()[pygame.K_SPACE])
 
+    def hud_cover_rect(self):
+        """The screen rect of the grid cell being worked on: the cell under the mouse while a
+        tower is selected in build mode, or in demolish mode; None otherwise."""
+        if not (self.scene == PLACING and self.placing_tower) and self.scene != DEMOLISHING:
+            return None
+        footprint = footprint_under_mouse(self.level_view, pygame.mouse.get_pos())
+        left, top = self.level_view.to_screen(footprint.left, footprint.top)
+        right, bottom = self.level_view.to_screen(footprint.right, footprint.bottom)
+        return pygame.Rect(left, top, right - left, bottom - top)
+
+    def hud_rects(self):
+        """Screen areas of the HUD parts that fade: name -> rect (None if not shown)."""
+        coins = INFINITE_MONEY_TEXT if self.cheats["infinite_money"] else self.coins
+        title = self.mode_title()
+        return {
+            "tower_bar": self.tower_bar.rect,
+            "status": self.health_bar.rect.union(self.coin_counter.rect(coins)),
+            "title": title[1] if title else None,
+        }
+
+    def hud_covered(self, name):
+        """True while the cell being worked on is under that HUD part. The tower bar is the
+        exception: it never fades in build mode and is hidden for the whole of demolish mode."""
+        if name == "tower_bar":
+            return self.scene == DEMOLISHING
+        cover = self.hud_cover_rect()
+        if cover is None:
+            return False
+        rect = self.hud_rects()[name]
+        return rect is not None and rect.colliderect(cover)
+
+    def update_hud_fade(self, dt):
+        """Fade each HUD part out while it is covered, back in otherwise."""
+        step = dt / HUD_FADE_TIME
+        for name, opacity in self.hud_opacity.items():
+            if self.hud_covered(name):
+                self.hud_opacity[name] = max(0.0, opacity - step)
+            else:
+                self.hud_opacity[name] = min(1.0, opacity + step)
+
+    def mode_title(self):
+        """The build / demolish mode title and where it is drawn, or None."""
+        if self.scene not in MODE_TITLES:
+            return None
+        title = render_outlined_text(self.button_font, MODE_TITLES[self.scene], BUTTON_TEXT_COLOR)
+        return title, title.get_rect(midtop=(self.screen.get_width() // 2, self.screen.get_height() // 40))
+
+    def draw_faded(self, opacity, area, draw):
+        """Call draw(surface) for HUD drawn inside `area`, at `opacity` (0-1)."""
+        if opacity <= 0:
+            return
+        if opacity >= 1:
+            draw(self.screen)
+            return
+        # Drawn on its own surface first, so overlapping parts don't show through each other.
+        layer = pygame.Surface(area.bottomright, pygame.SRCALPHA)
+        draw(layer)
+        part = layer.subsurface(area).copy()
+        part.set_alpha(round(255 * opacity))
+        self.screen.blit(part, area)
+
     def update_zoom(self, dt):
         """Move the zoom toward the whole map while Space is held or a tower is being placed,
         and back to the close-up otherwise. The game uses the overview whenever it isn't fully
         zoomed in (in-between zooms are drawn by scaling the overview, see draw_level)."""
-        target = 1.0 if self.space_held() or self.scene == PLACING else 0.0
+        target = 1.0 if self.space_held() or self.scene in (PLACING, DEMOLISHING) else 0.0
         step = dt / ZOOM_TIME
         if self.zoom < target:
             self.zoom = min(target, self.zoom + step)
@@ -404,7 +501,6 @@ class Game:
         self.towers = []
         self.coins = 0
         self.placing_tower = None
-        self.food = []
         self.dropped_coins = []
         paths = [path_to_map_pixels(path) for path in LEVELS[index]["paths"]]
         self.spawner = EnemySpawner(self.enemy_sheets, paths)
@@ -436,12 +532,16 @@ class Game:
             self.handle_main_menu_event(event)
         elif self.scene == OPTIONS:
             self.handle_options_event(event)
+        elif self.scene == CHEATS:
+            self.handle_cheats_event(event)
         elif self.scene == LEVEL:
             self.handle_level_event(event)
         elif self.scene == PAUSED:
             self.handle_pause_event(event)
         elif self.scene == PLACING:
             self.handle_placing_event(event)
+        elif self.scene == DEMOLISHING:
+            self.handle_demolish_event(event)
         elif self.scene == GAME_OVER:
             self.handle_game_over_event(event)
         elif self.scene == LEVEL_SELECT:
@@ -449,7 +549,7 @@ class Game:
 
     def in_gameplay(self):
         """True while the level is shown: playing, paused, or in options opened from pause."""
-        return self.scene in (LEVEL, PAUSED, PLACING, GAME_OVER) or (
+        return self.scene in (LEVEL, PAUSED, PLACING, DEMOLISHING, GAME_OVER) or (
             self.scene == OPTIONS and self.options_return_scene == PAUSED
         )
 
@@ -462,6 +562,8 @@ class Game:
                     elif label == "Options":
                         self.options_return_scene = MAIN_MENU
                         self.scene = OPTIONS
+                    elif label == "Cheats":
+                        self.scene = CHEATS
                     elif label == "Exit":
                         self.running = False
                     return
@@ -477,6 +579,19 @@ class Game:
                         self.scene = MAIN_MENU
                     else:
                         self.start_level(index)
+                    return
+
+    def handle_cheats_event(self, event):
+        """Either arrow turns a cheat on or off; Back or Esc return to the main menu."""
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.scene = MAIN_MENU
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.cheats_back_rect.collidepoint(event.pos):
+                self.scene = MAIN_MENU
+                return
+            for row in self.cheat_rows:
+                if row.left_arrow.collidepoint(event.pos) or row.right_arrow.collidepoint(event.pos):
+                    self.cheats[row.key] = not self.cheats[row.key]
                     return
 
     def handle_options_event(self, event):
@@ -503,12 +618,62 @@ class Game:
     def handle_level_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             self.scene = PAUSED
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_x:
+            self.scene = DEMOLISHING
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_b:
+            self.enter_build_mode()
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_e:
+            table = self.table_in_reach()
+            if table:
+                self.player.heal(FOOD_HEAL)
+                table.eat()
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             name = self.tower_bar.slot_at(event.pos)
-            if name and self.coins >= TOWER_TYPES[name]["cost"]:
-                self.placing_tower = name
-                self.grid_overlay = GridOverlay(buildable_cells(self.level_view, self.towers))
-                self.scene = PLACING
+            if self.can_afford(name):
+                self.enter_build_mode(name)
+        elif self.can_afford(self.number_key_tower(event)):
+            self.enter_build_mode(self.number_key_tower(event))  # like clicking that slot
+
+    def table_in_reach(self):
+        """The food table with food that the soldier is standing next to (the nearest), or None."""
+        if self.player.dead:
+            return None
+        feet = self.player.feet_rect(self.player.x, self.player.y)
+        tables = [tower for tower in self.towers if getattr(tower, "food", None) and tower.in_reach(feet)]
+        return min(
+            tables,
+            key=lambda table: math.dist(table.footprint.center, (self.player.x, self.player.y)),
+            default=None,
+        )
+
+    def number_key_tower(self, event):
+        """The tower type picked by a number key (1 = the left-most slot of the tower bar, on
+        the top row or the keypad), or None."""
+        if event.type != pygame.KEYDOWN:
+            return None
+        for first in (pygame.K_1, pygame.K_KP1):
+            index = event.key - first
+            if 0 <= index < 9:
+                names = list(self.tower_sprites)
+                return names[index] if index < len(names) else None
+        return None
+
+    def can_afford(self, name):
+        if name is None:
+            return False
+        return self.cheats["infinite_money"] or self.coins >= self.tower_sprites[name].tower_type["cost"]
+
+    def enter_build_mode(self, name=None):
+        """Enter build mode (B, or a tower slot), with tower type `name` selected if given.
+        Build mode can be entered without coins; a tower is then picked from the tower bar."""
+        self.placing_tower = name
+        self.grid_overlay = GridOverlay(buildable_cells(self.level_view, self.towers))
+        self.scene = PLACING
+
+    def leave_build_mode(self, scene):
+        self.placing_tower = None
+        self.grid_overlay = None
+        self.scene = scene
 
     def placement_footprint(self):
         """The footprint under the mouse, and whether the tower can be placed there."""
@@ -522,23 +687,61 @@ class Game:
         return footprint, valid
 
     def handle_placing_event(self, event):
-        """Left click on a valid spot places the tower; right click or Esc cancels (no cost)."""
-        cancel = (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE) or (
+        """Build mode: a tower slot selects that tower (if affordable); left click on a valid spot
+        places the selected tower, pays for it and stays in build mode. B, Esc or right click go
+        back to the game; X switches to demolish mode."""
+        if (event.type == pygame.KEYDOWN and event.key in (pygame.K_b, pygame.K_ESCAPE)) or (
+            event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
+        ):
+            self.leave_build_mode(LEVEL)
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_x:
+            self.leave_build_mode(DEMOLISHING)
+        elif self.number_key_tower(event):
+            if self.can_afford(self.number_key_tower(event)):
+                self.placing_tower = self.number_key_tower(event)  # like clicking that slot
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            name = self.tower_bar.slot_at(event.pos)
+            if name:
+                if self.can_afford(name):
+                    self.placing_tower = name
+            elif self.placing_tower and self.zoom == 1:
+                # Clicks wait until the zoom-out has finished, so the cell isn't moving under the cursor.
+                footprint, valid = self.placement_footprint()
+                if valid:
+                    sprite = self.tower_sprites[self.placing_tower]
+                    tower = sprite.create(footprint)
+                    if self.cheats["instant_build"]:
+                        tower.build_time_left = 0  # no construction phase
+                    self.towers.append(tower)
+                    if not self.cheats["infinite_money"]:
+                        self.coins -= sprite.tower_type["cost"]
+                    self.grid_overlay = GridOverlay(buildable_cells(self.level_view, self.towers))
+                    if not self.can_afford(self.placing_tower):
+                        self.placing_tower = None
+
+    def tower_under_mouse(self):
+        """The tower under the mouse cursor (the front one if two overlap), or None."""
+        mouse = pygame.mouse.get_pos()
+        towers = [tower for tower in self.towers if tower.is_under(self.level_view, mouse)]
+        return max(towers, key=lambda tower: tower.base_y, default=None)
+
+    def handle_demolish_event(self, event):
+        """Left click on a tower demolishes it and refunds its cost; X, Esc or right click leave."""
+        leave = (event.type == pygame.KEYDOWN and event.key in (pygame.K_x, pygame.K_ESCAPE)) or (
             event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
         )
-        if cancel:
-            self.placing_tower = None
-            self.grid_overlay = None
+        if leave:
             self.scene = LEVEL
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_b:
+            self.enter_build_mode()
+        elif self.can_afford(self.number_key_tower(event)):
+            self.enter_build_mode(self.number_key_tower(event))
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self.zoom == 1:
-            # Clicks wait until the zoom-out has finished, so the cell isn't moving under the cursor.
-            footprint, valid = self.placement_footprint()
-            if valid:
-                self.towers.append(Tower(self.tower_sprites[self.placing_tower], footprint))
-                self.coins -= TOWER_TYPES[self.placing_tower]["cost"]
-                self.placing_tower = None
-                self.grid_overlay = None
-                self.scene = LEVEL
+            # Clicks wait until the zoom-out has finished, as when placing.
+            tower = self.tower_under_mouse()
+            if tower:
+                self.towers.remove(tower)
+                self.coins += tower.tower_type["cost"]
 
     def handle_pause_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -571,13 +774,30 @@ class Game:
     def draw_level(self, target):
         """Draw the level (not the HUD) through the current view onto `target`."""
         target.fill(LEVEL_BACKGROUND_COLOR)
-        actors = [self.player, *self.enemies, *self.towers, *self.food, *self.dropped_coins]
+        actors = [self.player, *self.enemies, *self.towers, *self.dropped_coins]
         ground_overlays = []
         if self.scene == PLACING:
-            footprint, valid = self.placement_footprint()
-            actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
+            if self.placing_tower:
+                footprint, valid = self.placement_footprint()
+                actors.append(PlacementPreview(self.tower_sprites[self.placing_tower], footprint, valid))
             ground_overlays.append(self.grid_overlay)
-        self.level_view.draw(target, actors, [*self.projectiles, self.player_marker], ground_overlays)
+        hovered = self.tower_under_mouse() if self.scene == DEMOLISHING else None
+        for tower in self.towers:
+            if self.scene != DEMOLISHING:
+                tower.overlay = None
+            else:
+                tower.overlay = DEMOLISH_HOVER_OVERLAY if tower is hovered else DEMOLISH_OVERLAY
+        # The food table the soldier can eat from gets a white outline and the flashing E key.
+        reachable = self.table_in_reach() if self.scene == LEVEL else None
+        for tower in self.towers:
+            tower.highlighted = tower is reachable
+        prompts = [EatPrompt(reachable)] if reachable else []
+        font = self.build_timer_fonts[self.level_view.scale]
+        timers = [BuildTimer(tower, font) for tower in self.towers if tower.countdown() is not None]
+        # Floating food and the E key are drawn in front of every sprite (canopies, the soldier).
+        foods = [FloatingFood(tower) for tower in self.towers if getattr(tower, "food", None)]
+        overlays = [*self.projectiles, *self.hidden_tower_outlines(), *timers, *foods, *prompts, self.player_marker]
+        self.level_view.draw(target, actors, overlays, ground_overlays)
 
     def draw_level_background(self, dimmed):
         if 0 < self.zoom < 1:
@@ -595,15 +815,24 @@ class Game:
         else:
             self.draw_level(self.screen)
             self.enemy_arrow.draw(self.screen, self.level_view)
-        self.tower_bar.draw(self.screen, self.coins)
-        self.health_bar.draw(self.screen, self.player.health, PLAYER_MAX_HEALTH)
-        self.coin_counter.draw(self.screen, self.coins)
+        infinite = self.cheats["infinite_money"]
+        opacity, rects = self.hud_opacity, self.hud_rects()
+        self.tower_bar.draw(self.screen, math.inf if infinite else self.coins, opacity["tower_bar"])
+
+        def draw_status(surface):
+            self.health_bar.draw(surface, self.player.health, PLAYER_MAX_HEALTH)
+            self.coin_counter.draw(surface, INFINITE_MONEY_TEXT if infinite else self.coins)
+
+        self.draw_faded(opacity["status"], rects["status"], draw_status)
+        title = self.mode_title()
+        if title:
+            self.draw_faded(opacity["title"], title[1], lambda surface: surface.blit(*title))
         if dimmed:
             self.screen.blit(self.pause_overlay, (0, 0))
 
     def draw(self):
         if self.in_gameplay():
-            self.draw_level_background(dimmed=self.scene not in (LEVEL, PLACING))
+            self.draw_level_background(dimmed=self.scene not in (LEVEL, PLACING, DEMOLISHING))
         else:
             for layer in self.layers:
                 layer.draw(self.screen)
@@ -618,6 +847,8 @@ class Game:
             draw_menu(self.screen, self.title_font, self.button_font, "SELECT LEVEL", self.level_select_buttons)
         elif self.scene == OPTIONS:
             draw_options(self.screen, self.button_font, self.option_rows, self.back_rect, self.settings)
+        elif self.scene == CHEATS:
+            draw_options(self.screen, self.button_font, self.cheat_rows, self.cheats_back_rect, self.cheats)
 
         if self.settings["show_fps"]:
             draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps())
@@ -625,6 +856,8 @@ class Game:
     def update_level(self, dt):
         self.update_zoom(dt)
         self.spawner.update(dt, self.enemies)
+        for enemy in self.enemies:
+            enemy.one_shot = self.cheats["one_shot_kill"]
         self.player.update(
             dt,
             pygame.key.get_pressed(),
@@ -636,28 +869,19 @@ class Game:
         )
         for tower in self.towers:
             tower.update(dt, self.enemies, self.projectiles)
+            if getattr(tower, "coins_ready", 0):
+                self.drop_windmill_coins(tower)
         for projectile in self.projectiles:
             projectile.update(dt)
         for enemy in self.enemies:
             enemy.update(dt, self.player)
         self.projectiles = [projectile for projectile in self.projectiles if not projectile.removed]
         for enemy in self.enemies:
-            if enemy.died:
+            if enemy.died and self.rng.random() < COIN_DROP_CHANCE:
                 self.dropped_coins.append(Coin(self.coin_sprites, (enemy.x, enemy.y), self.level_view, self.rng))
-                food = maybe_drop_food(
-                    self.food_sprites, (enemy.x, enemy.y), self.level_view, self.food, self.rng
-                )
-                if food:
-                    self.food.append(food)
         self.enemies = [enemy for enemy in self.enemies if not enemy.removed]
 
         feet = self.player.feet_rect(self.player.x, self.player.y)
-        for food in self.food:
-            food.update(dt)
-            if not food.removed and not self.player.dead and food.rect.colliderect(feet):
-                self.player.heal(FOOD_HEAL)
-                food.removed = True
-        self.food = [food for food in self.food if not food.removed]
         for coin in self.dropped_coins:
             coin.update(dt)
             if coin.can_be_picked_up and not coin.removed and not self.player.dead and coin.rect.colliderect(feet):
@@ -675,13 +899,41 @@ class Game:
         if self.player.death_finished:
             self.scene = GAME_OVER
 
+    def drop_windmill_coins(self, windmill):
+        """Each coin a windmill has ready hops out to a free spot around it that the soldier
+        can walk to (see Windmill.coin_landing)."""
+        view = self.level_view
+        blockers = view.colliders + [tower.footprint for tower in self.towers]
+        reachable = reachable_tiles(view.map_rect, blockers, (self.player.x, self.player.y))
+        for _ in range(windmill.coins_ready):
+            landing = windmill.coin_landing(self.coin_sprites.size, view.map_rect, blockers, reachable, self.rng)
+            self.dropped_coins.append(Coin(self.coin_sprites, windmill.entrance, view, self.rng, landing=landing))
+        windmill.coins_ready = 0
+
+    def hidden_tower_outlines(self):
+        """Dashed outlines of the towers and buildings that are mostly hidden behind decor (such
+        as tree canopies) or other towers drawn in front of them, drawn where they are covered."""
+        view = self.level_view
+        decor = [(base_y, image, view.to_screen(*position)) for base_y, image, position in view.decor_images()]
+        outlines = []
+        for tower in self.towers:
+            # In front of it: decor at or below its base (decor wins ties), towers below it.
+            occluders = [(image, position) for base_y, image, position in decor if base_y >= tower.base_y]
+            for other in self.towers:
+                if other.base_y > tower.base_y:
+                    occluders += other.images(view)
+            outline = hidden_outline(tower.images(view), occluders, view.scale)
+            if outline:
+                outlines.append(HiddenOutline(*outline))
+        return outlines
+
     def player_hidden(self):
         """True if at least MARKER_COVER_FRACTION of the soldier is covered by decor or towers
-        drawn in front of him (later in the level's depth order: decor below his feet, towers
-        at or below)."""
+        drawn in front of him (later in the level's depth order: decor and towers at or below
+        his feet)."""
         view = self.level_view
         occluders = [
-            (image, view.to_screen(*position)) for base_y, image, position in view.decor_images() if base_y > self.player.base_y
+            (image, view.to_screen(*position)) for base_y, image, position in view.decor_images() if base_y >= self.player.base_y
         ]
         for tower in self.towers:
             if tower.base_y >= self.player.base_y:
@@ -697,8 +949,10 @@ class Game:
 
             if self.scene == LEVEL:
                 self.update_level(dt)
-            elif self.scene == PLACING:
+            elif self.scene in (PLACING, DEMOLISHING):
                 self.update_zoom(dt)
+            if self.scene in (LEVEL, PLACING, DEMOLISHING):
+                self.update_hud_fade(dt)
             elif not self.in_gameplay():
                 for layer in self.layers:
                     layer.update(dt)
