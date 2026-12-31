@@ -15,6 +15,12 @@ MAP_TILES_DIR = os.path.join(MAP_DIR, "Tiles")
 DECOR_DIR = os.path.join(MAP_DIR, "Outdoor decor")
 
 DECOR_SHEET = "Outdoor_Decor_Free.png"
+# The banner at the end of the path: a lion banner on a pole (cloth generated with PixelLab, pole
+# drawn by hand, after Inspiration/Waving banner.gif), a strip of BANNER_FRAMES frames of the
+# cloth waving (a wave running down it, the top held by the crossbar).
+BANNER_FILE = os.path.join(MAP_DIR, "Custom", "Banner.png")
+BANNER_FRAME = (26, 51)
+BANNER_FRAMES = 8
 
 # Decor sprites: name -> (file, (x, y, width, height) area of the file in pixels).
 DECOR_SPRITES = {
@@ -39,6 +45,13 @@ DECOR_SPRITES = {
     "yellow_flower": (DECOR_SHEET, (16, 144, 16, 16)),
     "red_flowers": (DECOR_SHEET, (0, 176, 16, 16)),
     "yellow_flowers": (DECOR_SHEET, (16, 176, 16, 16)),
+    "banner": (BANNER_FILE, (0, 0) + BANNER_FRAME),  # its first frame (an absolute path)
+}
+
+# Decor that loops through animation frames: name -> (number of frames in a horizontal strip
+# starting at its DECOR_SPRITES area, frames per second).
+ANIMATED_DECOR = {
+    "banner": (BANNER_FRAMES, 10),
 }
 
 # Areas of decor sprites that block movement: name -> (x, y, width, height) within the sprite.
@@ -52,6 +65,7 @@ DECOR_COLLIDERS = {
     "rocks_large": (1, 6, 15, 10),
     "rocks_tall": (3, 6, 12, 10),
     "small_rock": (2, 7, 10, 5),
+    "banner": (11, 48, 4, 3),  # the foot of the pole
 }
 
 # Decor that sways in a light breeze: name -> (amplitude in image pixels, pivot row or LEAVES).
@@ -170,13 +184,16 @@ LEVEL_1_MAP = (
 # grid cells next to the path, so towers can always be built along it; flowers, grass tufts
 # and mushrooms don't block and may be anywhere on grass.
 LEVEL_1_DECOR = (
+    # Banners at the end of the path, above and below the road
+    ("banner", 60, 19),
+    ("banner", 60, 27),
     # Top-right meadow
     ("oak_tree", 53, 0),
     ("oak_tree", 57, 4),
     ("small_tree", 58, 13),
     ("flower_bush_2", 54, 10),
     ("grass_tuft_1", 56, 18),
-    ("flower_bush_3", 60, 20),
+    ("flower_bush_3", 58, 20),
     # Top strip
     ("small_tree", 17, 0),
     ("flower_bush_1", 6, 1),
@@ -216,7 +233,7 @@ LEVEL_1_DECOR = (
     ("rocks_tall", 58, 30),
     ("rock", 50, 32),
     ("log", 54, 33),
-    ("grass_tuft_3", 61, 30),
+    ("grass_tuft_3", 61, 32),
     # Bottom strip under the bottom lane
     ("small_rock", 10, 34),
     ("grass_tuft_1", 4, 34),
@@ -265,10 +282,274 @@ LEVEL_1_PATHS = (
     ((-2, 28), (22, 28), (22, 16)) + _LEVEL_1_SHARED_ROUTE,
 )
 
-# Every playable level, in the order shown on the level select screen.
+# Levels 2 and 3 follow the same rules as level 1 (lanes on the tower grid, a free grid cell on
+# every side of the road, routes along the lane centres, banners on both sides of the exit).
+# Level 2: three roads (from the left, the top and the bottom) meet in a square in the middle;
+# one road leaves at the top right.
+LEVEL_2_MAP = (
+    "............###....................................###.........",
+    "............###....................................###.........",
+    "............###....................................###.........",
+    "............###....................................###.........",
+    "............###....................................###.........",
+    "............###....................................###.........",
+    "............##################.....................###.........",
+    "............##################.....................###.........",
+    "............##################.....................###.........",
+    "...........................###.....................###.........",
+    "...........................###.....................###.........",
+    "...........................###.....................###.........",
+    "...........................###.....................###.........",
+    "...........................###.....................###.........",
+    "...........................###.....................###.........",
+    "...............##################..................###.........",
+    "...............##################..................###.........",
+    "...............##################..................###.........",
+    "...............###.........###########################.........",
+    "...............###.........###########################.........",
+    "...............###.........###########################.........",
+    "...............###............###..............................",
+    "...............###............###..............................",
+    "...............###............###..............................",
+    "##################............###..............................",
+    "##################............###..............................",
+    "##################............###..............................",
+    "..............................############.....................",
+    "..............................############.....................",
+    "..............................############.....................",
+    ".......................................###.....................",
+    ".......................................###.....................",
+    ".......................................###.....................",
+    ".......................................###.....................",
+    ".......................................###.....................",
+    ".......................................###.....................",
+)
+LEVEL_2_DECOR = (
+    # Banners at the end of the path, on both sides of the road
+    ("banner", 48, 0),
+    ("banner", 54, 0),
+    # Trees, rocks, flowers and leaf tufts on grass (same rules as level 1's decor)
+    ("grass_tuft_1", 21, 0),
+    ("stump", 24, 0),
+    ("rock", 60, 0),
+    ("rocks_large", 28, 1),
+    ("oak_tree", -1, 2),
+    ("grass_tuft_2", 60, 2),
+    ("grass_tuft_3", 36, 3),
+    ("log", 38, 3),
+    ("grass_tuft_3", 10, 4),
+    ("grass_tuft_2", 18, 4),
+    ("grass_tuft_2", 29, 4),
+    ("small_tree", 57, 4),
+    ("grass_tuft_2", 19, 5),
+    ("flower_bush_3", 60, 5),
+    ("small_tree", 35, 6),
+    ("oak_tree", 42, 6),
+    ("grass_tuft_3", 47, 6),
+    ("yellow_flower", 5, 7),
+    ("grass_tuft_3", 41, 7),
+    ("oak_tree", 3, 8),
+    ("grass_tuft_3", 10, 8),
+    ("grass_tuft_3", 18, 9),
+    ("red_flower", 57, 10),
+    ("small_tree", 60, 10),
+    ("mushroom", 11, 11),
+    ("grass_tuft_3", 55, 11),
+    ("grass_tuft_1", 30, 12),
+    ("rocks_tall", 36, 12),
+    ("grass_tuft_2", 56, 12),
+    ("log", 1, 14),
+    ("oak_tree", 6, 14),
+    ("grass_tuft_2", 21, 14),
+    ("grass_tuft_1", 57, 14),
+    ("small_tree", 4, 16),
+    ("grass_tuft_3", 34, 16),
+    ("grass_tuft_1", 45, 16),
+    ("stump", 60, 16),
+    ("grass_tuft_2", 0, 17),
+    ("grass_tuft_3", 21, 18),
+    ("grass_tuft_1", 55, 18),
+    ("flower_bush_1", 57, 18),
+    ("oak_tree", 19, 19),
+    ("oak_tree", 58, 19),
+    ("grass_tuft_2", 41, 21),
+    ("grass_tuft_2", 28, 22),
+    ("grass_tuft_1", 27, 23),
+    ("flower_bush_2", 27, 24),
+    ("grass_tuft_2", 19, 26),
+    ("oak_tree", 46, 26),
+    ("small_tree", 52, 26),
+    ("grass_tuft_2", 15, 27),
+    ("grass_tuft_1", 18, 27),
+    ("red_tulip", 22, 27),
+    ("oak_tree", -1, 29),
+    ("grass_tuft_1", 9, 29),
+    ("small_tree", 13, 29),
+    ("yellow_tulip", 20, 29),
+    ("rock", 4, 30),
+    ("small_rock", 23, 30),
+    ("grass_tuft_3", 42, 30),
+    ("mushroom", 53, 30),
+    ("grass_tuft_3", 58, 30),
+    ("grass_tuft_1", 10, 31),
+    ("grass_tuft_2", 26, 31),
+    ("grass_tuft_1", 54, 31),
+    ("yellow_flowers", 57, 31),
+    ("grass_tuft_1", 5, 32),
+    ("small_rock", 19, 32),
+    ("red_flowers", 59, 32),
+    ("grass_tuft_1", 10, 33),
+    ("grass_tuft_3", 25, 33),
+    ("grass_tuft_1", 61, 33),
+    ("grass_tuft_3", 6, 34),
+    ("grass_tuft_1", 14, 34),
+    ("grass_tuft_2", 33, 34),
+    ("rocks_tall", 49, 34),
+)
+LEVEL_2_PATHS = (
+    ((-2, 25), (16, 25), (16, 16), (31, 16), (31, 19), (52, 19), (52, -2)),
+    ((13, -2), (13, 7), (28, 7), (28, 19), (52, 19), (52, -2)),
+    ((40, 38), (40, 28), (31, 28), (31, 19), (52, 19), (52, -2)),
+)
+
+# Level 3: two roads, from the top and the bottom, meet in the middle; a long straight road
+# leads out on the right, past a pond.
+LEVEL_3_MAP = (
+    "......###......................................................",
+    "......###......................................................",
+    "......###......................................................",
+    "......###......................................................",
+    "......###......................................................",
+    "......###......................................................",
+    "......########################.................................",
+    "......########################.................................",
+    "......########################.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................####################################",
+    "...........................####################################",
+    "...........................####################################",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "...........................###.................................",
+    "..................############.................................",
+    "..................############.................................",
+    "..................############.................................",
+    "..................###..........................................",
+    "..................###..........................................",
+    "..................###..........................................",
+    "..................###..........................................",
+    "..................###..........................................",
+    "..................###..........................................",
+)
+LEVEL_3_DECOR = (
+    # Banners at the end of the path, on both sides of the road
+    ("banner", 60, 13),
+    ("banner", 60, 21),
+    # Trees, rocks, flowers and leaf tufts on grass (same rules as level 1's decor)
+    ("flower_bush_2", 15, 0),
+    ("grass_tuft_3", 17, 0),
+    ("grass_tuft_1", 29, 0),
+    ("log", 34, 0),
+    ("grass_tuft_2", 41, 0),
+    ("yellow_flowers", 45, 0),
+    ("red_tulip", 24, 1),
+    ("oak_tree", 33, 1),
+    ("mushroom", 42, 1),
+    ("yellow_flower", 3, 2),
+    ("grass_tuft_1", 39, 2),
+    ("stump", 45, 2),
+    ("grass_tuft_2", 31, 3),
+    ("small_rock", 0, 4),
+    ("oak_tree", 52, 4),
+    ("red_flowers", 3, 5),
+    ("mushroom", 32, 5),
+    ("grass_tuft_1", 58, 5),
+    ("red_flower", 46, 6),
+    ("rock", 59, 6),
+    ("grass_tuft_3", 32, 7),
+    ("grass_tuft_1", 48, 7),
+    ("grass_tuft_3", 51, 7),
+    ("grass_tuft_2", 4, 8),
+    ("oak_tree", 10, 9),
+    ("grass_tuft_2", 34, 9),
+    ("small_tree", 36, 10),
+    ("flower_bush_1", 57, 10),
+    ("oak_tree", 4, 11),
+    ("small_tree", 44, 11),
+    ("grass_tuft_3", 32, 12),
+    ("small_tree", 16, 13),
+    ("grass_tuft_2", 32, 13),
+    ("grass_tuft_1", 53, 13),
+    ("small_tree", 2, 14),
+    ("grass_tuft_2", 31, 14),
+    ("grass_tuft_3", 1, 15),
+    ("grass_tuft_1", 36, 15),
+    ("grass_tuft_1", 18, 16),
+    ("grass_tuft_2", 24, 16),
+    ("oak_tree", 8, 18),
+    ("grass_tuft_2", 18, 18),
+    ("grass_tuft_3", 23, 18),
+    ("grass_tuft_1", 7, 19),
+    ("grass_tuft_3", 17, 19),
+    ("small_tree", 18, 19),
+    ("grass_tuft_2", 2, 20),
+    ("grass_tuft_1", 5, 21),
+    ("grass_tuft_3", 17, 21),
+    ("grass_tuft_3", 45, 21),
+    ("grass_tuft_3", 47, 21),
+    ("small_rock", 0, 22),
+    ("grass_tuft_2", 2, 22),
+    ("oak_tree", 2, 23),
+    ("oak_tree", 33, 23),
+    ("grass_tuft_3", 39, 23),
+    ("grass_tuft_2", 21, 24),
+    ("grass_tuft_3", 13, 25),
+    ("yellow_tulip", 20, 25),
+    ("grass_tuft_3", 16, 29),
+    ("flower_bush_3", 8, 30),
+    ("grass_tuft_1", 23, 32),
+    ("small_tree", 29, 32),
+    ("log", 33, 32),
+    ("grass_tuft_1", 36, 32),
+    ("rocks_tall", 10, 33),
+    ("stump", 2, 34),
+    ("grass_tuft_2", 14, 34),
+)
+LEVEL_3_PATHS = (
+    ((7, -2), (7, 7), (28, 7), (28, 19), (65, 19)),
+    ((19, 38), (19, 28), (28, 28), (28, 19), (65, 19)),
+)
+LEVEL_3_PONDS = (
+    # A pond below the road out
+    (38, 25, (
+        "....######......",
+        "..##########....",
+        ".#############..",
+        ".##############.",
+        "..#############.",
+        "...##########...",
+        ".....######.....",
+    )),
+)
+
+
+# The level layouts: Singleplayer starts on a random one.
 LEVELS = (
-    # Optional "ponds": (column, row, width, height) in tiles, on grass with no decor on them.
+    # Optional "ponds": (column, row, shape) each (see pond_tiles), on grass with no decor on them.
     {"name": "Level 1", "map": LEVEL_1_MAP, "decor": LEVEL_1_DECOR, "paths": LEVEL_1_PATHS},
+    {"name": "Level 2", "map": LEVEL_2_MAP, "decor": LEVEL_2_DECOR, "paths": LEVEL_2_PATHS},
+    {"name": "Level 3", "map": LEVEL_3_MAP, "decor": LEVEL_3_DECOR, "paths": LEVEL_3_PATHS, "ponds": LEVEL_3_PONDS},
 )
 
 
@@ -372,6 +653,8 @@ def decor_colliders(decor):
 # Trees only block tower placement around their trunk (plus this margin, in map pixels
 # on every side); a tower may overlap the canopy.
 TREE_DECOR = ("oak_tree", "small_tree")
+# Likewise a banner only blocks tower placement around the foot of its pole.
+POLE_DECOR = ("banner",)
 TREE_PLACEMENT_MARGIN = 4
 
 
@@ -383,7 +666,7 @@ def decor_placement_blockers(decor):
     for name, column, row in decor:
         if name not in DECOR_COLLIDERS:
             continue
-        if name in TREE_DECOR:
+        if name in TREE_DECOR or name in POLE_DECOR:
             rect = decor_rect(column, row, DECOR_COLLIDERS[name]).inflate(2 * TREE_PLACEMENT_MARGIN, 2 * TREE_PLACEMENT_MARGIN)
         else:
             rect = decor_rect(column, row, sprites[name].get_bounding_rect())
@@ -391,8 +674,12 @@ def decor_placement_blockers(decor):
     return rects
 
 
-# Ponds: the shore comes from Water_Tile.png (its 3 x 3 pond in rows 0-2), with the water
-# recoloured to the dark water of the corruption pack, whose moving ripples are drawn on top.
+# Ponds: (column, row, shape): the tile position of the shape's top-left and the shape as rows
+# of '#' (water) and '.' (not part of the pond), so a pond can have any outline. The shore is
+# autotiled from Water_Tile.png like the path from Path_Tile.png (the two sheets share their
+# layout: edges and corners in rows 0-2, inner corners in rows 3-4), so like a lane every part
+# of a pond must be at least 2 tiles wide in both directions. The water is recoloured to the
+# dark water of the corruption pack, whose moving ripples are drawn on top.
 WATER_TILE_FILE = "Water_Tile.png"
 SHORE_WATER_COLOR = (0, 149, 233)  # water colours in Water_Tile.png ...
 SHORE_RIM_COLOR = (0, 109, 168)
@@ -402,26 +689,67 @@ RIPPLE_FILE = os.path.join(MAP_DIR, "Corruption Tiles", "water_detilazation.png"
 RIPPLE_FRAME_HEIGHT = 208  # the sheet holds 6 animation frames stacked vertically
 RIPPLE_FRAMES = 6
 RIPPLE_FRAME_TIME = 0.15  # seconds per frame (as in the pack's Tiled map)
-RIPPLE_OFFSET = (16, 142)  # which part of a frame shows in the pond (an evenly rippled area)
+RIPPLE_OFFSET = (16, 10)  # which part of a frame shows in the pond (an evenly rippled area; tuned for level 3's pond)
 POND_COLLIDER_INSET = 4  # map pixels of shore you can walk on
 PATH_EDGE_MARGIN = 10  # the path edge tiles are grass for their outer 8-10 map pixels
 
 
+WATER = "#"
+
+
+def pond_tiles(pond):
+    """Set of the map tiles (column, row) that are water in a pond."""
+    column, row, shape = pond
+    return {(column + x, row + y) for y, line in enumerate(shape) for x, cell in enumerate(line) if cell == WATER}
+
+
 def pond_rect(pond):
-    column, row, width, height = pond
-    return pygame.Rect(column * TILE_SIZE, row * TILE_SIZE, width * TILE_SIZE, height * TILE_SIZE)
+    """Map-pixel bounding rect of a pond."""
+    column, row, shape = pond
+    width = max(len(line) for line in shape)
+    return pygame.Rect(column * TILE_SIZE, row * TILE_SIZE, width * TILE_SIZE, len(shape) * TILE_SIZE)
+
+
+def pond_rows(pond, inset=0):
+    """Map-pixel rects covering a pond's water: one per run of tiles in a row (merged while the
+    tiles above and below are the same kind). With `inset`, each side that faces the shore is
+    moved `inset` pixels inwards (the colliders, so the edge of the shore can be walked on)."""
+    tiles = pond_tiles(pond)
+    rects = []
+    for column, row in sorted(tiles, key=lambda tile: (tile[1], tile[0])):
+        top = inset if (column, row - 1) not in tiles else 0
+        bottom = inset if (column, row + 1) not in tiles else 0
+        left = inset if (column - 1, row) not in tiles else 0
+        right = inset if (column + 1, row) not in tiles else 0
+        rect = pygame.Rect(column * TILE_SIZE + left, row * TILE_SIZE + top,
+                           TILE_SIZE - left - right, TILE_SIZE - top - bottom)
+        last = rects[-1] if rects else None
+        if last and last.right + left == rect.left and last.top == rect.top and last.height == rect.height and not left:
+            last.width += rect.width
+        else:
+            rects.append(rect)
+    return rects
+
+
+def water_tile(tiles, x, y):
+    """Water_Tile.png sheet position for the pond tile (x, y), from which neighbours are water."""
+    missing = tuple((x + dx, y + dy) not in tiles for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)))
+    if any(missing):
+        return PATH_EDGE_TILES[missing]
+    for (dx, dy), tile in PATH_INNER_CORNER_TILES.items():
+        if (x + dx, y + dy) not in tiles:
+            return tile
+    return (1, 1)
 
 
 def draw_pond(ground, pond):
     """Draw a pond's shore and dark water onto the ground; return the mask of its water pixels."""
     sheet = pygame.image.load(os.path.join(MAP_TILES_DIR, WATER_TILE_FILE)).convert_alpha()
-    column, row, width, height = pond
-    for y in range(height):
-        for x in range(width):
-            sheet_column = 0 if x == 0 else 2 if x == width - 1 else 1
-            sheet_row = 0 if y == 0 else 2 if y == height - 1 else 1
-            tile = sheet.subsurface((sheet_column * TILE_SIZE, sheet_row * TILE_SIZE, TILE_SIZE, TILE_SIZE))
-            ground.blit(tile, ((column + x) * TILE_SIZE, (row + y) * TILE_SIZE))
+    tiles = pond_tiles(pond)
+    for x, y in tiles:
+        sheet_column, sheet_row = water_tile(tiles, x, y)
+        tile = sheet.subsurface((sheet_column * TILE_SIZE, sheet_row * TILE_SIZE, TILE_SIZE, TILE_SIZE))
+        ground.blit(tile, (x * TILE_SIZE, y * TILE_SIZE))
     area = ground.subsurface(pond_rect(pond))
     water = pygame.mask.from_threshold(area, SHORE_WATER_COLOR, (1, 1, 1, 255))
     pixels = pygame.PixelArray(area)
@@ -480,9 +808,9 @@ class LevelView:
         self.map_rect = ground.get_rect()  # map bounds in native pixels
         self.level_map = level_map
         # Ponds block walking (except a strip of shore) and tower placement.
-        pond_rects = [pond_rect(pond) for pond in ponds]
-        self.colliders = decor_colliders(decor) + [rect.inflate(-2 * POND_COLLIDER_INSET, -2 * POND_COLLIDER_INSET) for rect in pond_rects]
-        self.placement_blockers = decor_placement_blockers(decor) + pond_rects
+        pond_colliders = [rect for pond in ponds for rect in pond_rows(pond, POND_COLLIDER_INSET)]
+        self.colliders = decor_colliders(decor) + pond_colliders
+        self.placement_blockers = decor_placement_blockers(decor) + [rect for pond in ponds for rect in pond_rows(pond)]
         sprites = load_decor_sprites()
         self.decor_rects = [decor_rect(column, row, sprites[name].get_bounding_rect()) for name, column, row in decor]
 
@@ -504,8 +832,18 @@ class LevelView:
         for name, column, row in decor:
             sprite = sprites[name]
             amplitude, pivot = SWAY_DECOR.get(name, (0, None))
+            frame_count, fps = ANIMATED_DECOR.get(name, (1, None))
             if name not in scaled_frames:
-                if amplitude and pivot != LEAVES:
+                if fps:
+                    sheet = sprite.get_parent() if sprite.get_parent() else sprite
+                    left, top = sprite.get_offset()
+                    width, height = sprite.get_size()
+                    strip = [sheet.subsurface((left + index * width, top, width, height)) for index in range(frame_count)]
+                    scaled_frames[name] = [
+                        pygame.transform.scale(f, (round(width * sprite_scale), round(height * sprite_scale)))
+                        for f in strip
+                    ]
+                elif amplitude and pivot != LEAVES:
                     scaled_frames[name] = tree_sway_frames(sprite, sprite_scale, amplitude, pivot)
                 else:
                     frames = sway_frames(sprite, amplitude, pivot) if amplitude else [sprite]
@@ -519,7 +857,7 @@ class LevelView:
             period = SWAY_PERIOD if pivot == LEAVES else TREE_SWAY_PERIOD
             # A phase from the position: pieces sway out of step, the same way on every run.
             phase = ((column * 37 + row * 61) % 100) / 100
-            self.decor.append((decor_base_y(name, row, sprite), scaled_frames[name], map_pos, phase, period))
+            self.decor.append((decor_base_y(name, row, sprite), scaled_frames[name], map_pos, phase, period, fps))
 
         self.ripples = []  # (map position, scaled frames) per pond
         for rect, frames in native_ripples:
@@ -554,9 +892,14 @@ class LevelView:
         by however much the breeze bends them right now."""
         time = pygame.time.get_ticks() / 1000
         images = []
-        for base_y, frames, position, phase, period in self.decor:
+        for base_y, frames, position, phase, period, fps in self.decor:
             if len(frames) == 1:
                 images.append((base_y, frames[0], position))
+                continue
+            if fps:
+                # Looping animation (the banners), out of step with each other by their phase.
+                index = int((time + phase * len(frames) / fps) * fps) % len(frames)
+                images.append((base_y, frames[index], position))
                 continue
             middle = len(frames) // 2
             step = round(middle * math.sin(2 * math.pi * (time / period + phase)))

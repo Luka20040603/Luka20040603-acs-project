@@ -10,6 +10,7 @@ from animation import SPRITE_SCALE, angle_toward, remember_scales, rotate_offset
 from level import PATH, TILE_SIZE
 from projectile import ARROW_DAMAGE
 from text import render_outlined_text
+from upgrade import ready_outline, ready_outline_alpha
 
 TOWER_PACK_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Towers", "Foozle_2DS0017_Spire_TowerPack_1"
@@ -21,9 +22,14 @@ CUSTOM_TOWERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..
 # and projectiles are drawn at SPRITE_SCALE (1 image pixel = 1.5 map pixels; projectiles are drawn at
 # projectile_scale); the impact is the tower pack's, drawn at impact_scale.
 # Ballista: the cannon's base, crossbow and bolt drawn pixel by pixel.
-# Cannon: generated with PixelLab after Inspiration/Tower 2 inspiration image.png; the base
-# started from tower 1's base so the two match. The firing frames are the cannon recoiling
+# Cannon: the base started from tower 1's base so the two match; the cannon is drawn pixel by
+# pixel from above like the crossbow, in its palette, after Inspiration/cannon.png (iron barrel
+# with rings on a wooden carriage with four wheels). The firing frames are the cannon recoiling
 # along its barrel.
+# Wizard tower: generated with PixelLab after Inspiration/Wizard tower.png (styled after the
+# cannon/ballista base, seen from the front like it; no wizard on the roof), stone darkened by
+# hand; it has no weapon: its fireball (drawn pixel by pixel in the colours of the tower's
+# window glow) starts from the middle of its roof.
 TOWER_TYPES = {
     "ballista": {
         "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Base.png"),  # same base as the cannon
@@ -95,6 +101,32 @@ TOWER_TYPES = {
         "damage": 50,
         "projectile_speed": 120,
     },
+    "wizard": {
+        "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_03_Base.png"),
+        "weapon_file": None,  # no weapon: the fireball appears on the roof and flies from there
+        "reload_frames": 0,
+        "weapon_release_frame": 0,
+        "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_03_Fireball.png"),
+        # 5 frames after Inspiration/trailing fireaball.gif: an uneven flickering core and a
+        # ragged back burning off into flames and embers.
+        "projectile_frame": (13, 24),
+        "projectile_rest": (0, 0),  # starts at the platform
+        "projectile_shown_loaded": False,
+        "projectile_scale": 0.6,
+        "projectile_fps": 10,  # 0.1 s a frame, like the inspiration
+        "impact_file": os.path.join(_WEAPONS_DIR, "Tower 01 - Weapon - Impact.png"),
+        "impact_frame": (64, 64),
+        "impact_frames": 5,
+        "impact_fps": 12,
+        "impact_scale": 0.5,
+        "platform": (16, 9),  # middle of the roof (base pixels)
+        "cost": 15,
+        # Placeholder stats, like the cannon's.
+        "range_cells": 1,
+        "fire_interval": 3.0,
+        "damage": 50,
+        "projectile_speed": 120,
+    },
 }
 
 # Tiles a tower occupies (columns, rows): its 32 px wide base drawn at SPRITE_SCALE is 48 map px.
@@ -102,6 +134,17 @@ FOOTPRINT_TILES = (3, 3)
 # Towers are placed on a grid of cells the size of one footprint, aligned to the map's top-left
 # (level 1's 63 x 36 tiles make 21 x 12 cells). While placing, lines around buildable cells show.
 GRID_CELL_TILES = FOOTPRINT_TILES
+# Levels: a tower starts at level 1 and can level up (with E, see Game.upgradable_in_reach) once
+# it has killed LEVEL_KILLS[level - 1] enemies in total. Each level multiplies the tower type's
+# damage and fire interval (placeholder values).
+MAX_LEVEL = 3
+LEVEL_KILLS = (5, 15)  # total kills to reach level 2 and level 3
+LEVEL_DAMAGE = (1.0, 1.5, 2.0)
+LEVEL_FIRE_INTERVAL = (1.0, 0.85, 0.7)
+# Buildings level up too, after every `level_every` items they make (see building.py); each
+# level multiplies their production interval.
+LEVEL_PRODUCTION_INTERVAL = (1.0, 0.85, 0.7)
+LEVEL_REACH = 12  # map pixels around the footprint where the soldier can level a tower up (as TABLE_REACH)
 # A placed tower is a construction site for this many seconds before it is ready.
 BUILD_TIME = 10.0
 # The construction site (drawn after Inspiration/tower buillding.png), 32 x 32 like a tower base.
@@ -179,18 +222,23 @@ class TowerSprite:
     def __init__(self, tower_type):
         self.tower_type = tower_type
         base = load_image(tower_type["base_file"])
-        weapon_frames = split_strip(load_image(tower_type["weapon_file"]), tower_type["weapon_frame"])
+        # A tower without a weapon (the wizard tower) has no weapon frames.
+        weapon_frames = []
+        if tower_type["weapon_file"]:
+            weapon_frames = split_strip(load_image(tower_type["weapon_file"]), tower_type["weapon_frame"])
         platform_x, platform_y = tower_type["platform"]
-        pivot_x, pivot_y = tower_type["weapon_pivot"]
 
         # Base and resting weapon together, on a canvas big enough for both (the weapon may
         # reach above the base), then cropped. Everything is in map pixels.
-        base_rect = base.get_rect()
-        weapon_rect = weapon_frames[0].get_rect(topleft=(platform_x - pivot_x, platform_y - pivot_y))
-        canvas = base_rect.union(weapon_rect)  # the bolt lies inside the weapon frame
+        canvas = base.get_rect()
+        if weapon_frames:
+            pivot_x, pivot_y = tower_type["weapon_pivot"]
+            weapon_rect = weapon_frames[0].get_rect(topleft=(platform_x - pivot_x, platform_y - pivot_y))
+            canvas = canvas.union(weapon_rect)  # the bolt lies inside the weapon frame
         combined = pygame.Surface(canvas.size, pygame.SRCALPHA)
         combined.blit(base, (-canvas.x, -canvas.y))
-        combined.blit(weapon_frames[0], (weapon_rect.x - canvas.x, weapon_rect.y - canvas.y))
+        if weapon_frames:
+            combined.blit(weapon_frames[0], (weapon_rect.x - canvas.x, weapon_rect.y - canvas.y))
         if tower_type["projectile_shown_loaded"]:
             projectile = load_image(tower_type["projectile_file"])
             rest_x, rest_y = tower_type["projectile_rest"]
@@ -206,9 +254,11 @@ class TowerSprite:
         self.native_platform = (platform_x - canvas.x - crop.x, platform_y - canvas.y - crop.y)
 
         self.native_weapon_frames = [centred_on_pivot(frame, tower_type["weapon_pivot"]) for frame in weapon_frames]
-        # Seconds each weapon frame is shown while firing.
+        # Seconds each weapon frame is shown while firing (none without a weapon: it fires at once).
         reload_frames = tower_type["reload_frames"]
-        self.weapon_frame_times = [1 / tower_type["weapon_fps"]] * (len(weapon_frames) - reload_frames)
+        self.weapon_frame_times = []
+        if weapon_frames:
+            self.weapon_frame_times = [1 / tower_type["weapon_fps"]] * (len(weapon_frames) - reload_frames)
         if reload_frames:
             self.weapon_frame_times += [tower_type["reload_time"] / reload_frames] * reload_frames
         self.native_projectile_frames = split_strip(
@@ -345,6 +395,9 @@ class Tower:
         self.cooldown = 0.0
         self.overlay = None  # colour drawn over the tower in demolish mode
         self.build_time_left = BUILD_TIME  # a construction site until this reaches 0
+        self.level = 1
+        self.kills = 0  # enemies its projectiles have killed
+        self.ready_glow = False  # draw the blinking border (set by Game.draw_level)
 
     @property
     def building(self):
@@ -353,6 +406,46 @@ class Tower:
     def countdown(self):
         """Seconds shown above the tower (see BuildTimer), or None for no countdown."""
         return self.build_time_left if self.building else None
+
+    @property
+    def has_levels(self):
+        """Attack towers and the buildings with a `level_every` level up."""
+        return self.tower_type in TOWER_TYPES.values() or "level_every" in self.tower_type
+
+    @property
+    def level_progress(self):
+        """What counts toward the next level: kills, or for a building the items it has made."""
+        return self.produced if "level_every" in self.tower_type else self.kills
+
+    def level_requirement(self):
+        """The total progress needed for the next level."""
+        every = self.tower_type.get("level_every")
+        return every * self.level if every else LEVEL_KILLS[self.level - 1]
+
+    @property
+    def ready_to_level(self):
+        """True once it has made enough progress for its next level."""
+        return (
+            self.has_levels
+            and not self.building
+            and self.level < MAX_LEVEL
+            and self.level_progress >= self.level_requirement()
+        )
+
+    def level_up(self):
+        self.level += 1
+
+    @property
+    def damage(self):
+        return self.tower_type["damage"] * LEVEL_DAMAGE[self.level - 1]
+
+    @property
+    def fire_interval(self):
+        return self.tower_type["fire_interval"] * LEVEL_FIRE_INTERVAL[self.level - 1]
+
+    def in_reach(self, feet):
+        """True if the player's feet rect is next to the tower."""
+        return feet.colliderect(self.footprint.inflate(2 * LEVEL_REACH, 2 * LEVEL_REACH))
 
     def construction_rect(self, view):
         """Screen rect of the construction site: its bottom centre on the footprint's bottom centre."""
@@ -415,7 +508,7 @@ class Tower:
         self.firing = True
         self.animation_time = 0.0
         self.bolt_released = False
-        self.cooldown = self.tower_type["fire_interval"]
+        self.cooldown = self.fire_interval
 
     def weapon_frame(self):
         """Index of the weapon frame shown at the current point of the firing animation,
@@ -455,7 +548,7 @@ class Tower:
             self.bolt_released = True
             if self.target.targetable:
                 # The bolt that lay on the crossbow flies off from the same spot and angle.
-                projectiles.append(Bolt(self.sprite, self.loaded_bolt_position(), self.target, self.angle))
+                projectiles.append(Bolt(self.sprite, self.loaded_bolt_position(), self.target, self.angle, self))
         if frame is None:
             self.firing = False
 
@@ -465,6 +558,8 @@ class Tower:
         if self.building:
             return [(self.sprite.construction, self.construction_rect(view).topleft)]
         images = [(self.sprite.base, self.sprite.topleft(view, self.footprint))]
+        if not self.sprite.weapon_frames:
+            return images  # the wizard tower: no weapon
         frame = (self.weapon_frame() or 0) if self.firing else 0
         weapon = rotated(self.sprite.weapon_frames[frame], self.angle)
         images.append((weapon, weapon.get_rect(center=view.to_screen(self.weapon_x, self.weapon_y)).topleft))
@@ -474,7 +569,13 @@ class Tower:
         return images
 
     def draw(self, screen, view):
-        for image, topleft in self.images(view):
+        images = self.images(view)
+        if getattr(self, "ready_glow", False):  # buildings have no levels
+            # Ready to level up: a white border, blinking gently, behind the tower.
+            border, topleft = ready_outline(images, max(1, round(view.scale * SPRITE_SCALE)))
+            border.set_alpha(ready_outline_alpha())
+            screen.blit(border, topleft)
+        for image, topleft in images:
             screen.blit(image, topleft)
             if self.overlay:
                 screen.blit(silhouette(image, self.overlay), topleft)
@@ -512,9 +613,11 @@ class Bolt:
     tower's damage on arrival and then plays the impact animation where it hit.
     It disappears if the target dies before it arrives."""
 
-    def __init__(self, sprite, position, target, angle):
+    def __init__(self, sprite, position, target, angle, tower):
         self.sprite = sprite
         self.tower_type = sprite.tower_type
+        self.tower = tower  # credited with the kill
+        self.damage = tower.damage  # for the tower's level when it fired
         self.x, self.y = position
         self.target = target
         self.angle = angle  # starts as the weapon's angle, then turns toward the target
@@ -536,7 +639,10 @@ class Bolt:
         step = self.tower_type["projectile_speed"] * dt
         if distance <= step:
             self.x, self.y = self.target.x, self.target.body_y
-            self.target.take_hit(self.tower_type["damage"])
+            was_alive = self.target.targetable
+            self.target.take_hit(self.damage)
+            if was_alive and self.target.health <= 0:
+                self.tower.kills += 1
             self.impact = True
             self.time = 0.0
             return

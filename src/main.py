@@ -15,7 +15,7 @@ from coin import COIN_DROP_CHANCE, Coin, CoinSprites
 from food import FOOD_HEAL, FoodSprites
 from marker import MARKER_COVER_FRACTION, EnemyArrow, HiddenOutline, PlayerMarker, covered_fraction, hidden_outline
 from level import LEVELS, TILE_SIZE, LevelView, path_to_map_pixels
-from hud import CoinCounter, HealthBar, TowerBar
+from hud import CoinCounter, HealthBar, TowerBar, TownHealthBar
 from building import BUILDING_TYPES, BuildingSprite, EatPrompt, FloatingFood, reachable_tiles
 from player import PLAYER_MAX_HEALTH, Player
 from tower import (
@@ -32,6 +32,7 @@ from tower import (
     footprint_under_mouse,
 )
 from settings import load_settings, save_settings
+from upgrade import LevelBadge, LevelUpSign, UpgradePrompt
 from text import render_outlined_text
 
 FPS = 60
@@ -59,11 +60,13 @@ MAIN_MENU_LAYERS = (
 TITLE_COLOR = (230, 230, 230)
 BUTTON_TEXT_COLOR = (230, 230, 230)
 
-BUTTON_LABELS = ("Start", "Options", "Cheats", "Exit")
+BUTTON_LABELS = ("Singleplayer", "Options", "Cheats", "Exit")
 PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
-GAME_OVER_BUTTON_LABELS = ("Try Again", "Exit")
-# Level select screen: one button per level, then Back.
-LEVEL_SELECT_LABELS = tuple(level["name"] for level in LEVELS) + ("Back",)
+GAME_OVER_BUTTON_LABELS = ("Retry", "Exit")
+# The town: every enemy that reaches the end of the path takes TOWN_DAMAGE of its health; at 0
+# the game is over.
+TOWN_MAX_HEALTH = 100
+TOWN_DAMAGE = 10
 
 # Options screen rows: (settings key, label shown on screen).
 OPTION_ROWS = (
@@ -93,8 +96,7 @@ PAUSED = "paused"
 PLACING = "placing"  # the game is frozen while the player places a bought tower
 DEMOLISHING = "demolishing"  # the game is frozen while the player removes towers (X) for a refund
 MODE_TITLES = {PLACING: "BUILD MODE", DEMOLISHING: "DEMOLISH MODE"}  # shown at the top of the screen
-GAME_OVER = "game_over"  # the player's health ran out
-LEVEL_SELECT = "level_select"
+GAME_OVER = "game_over"  # the player's or the town's health ran out
 
 LEVEL_BACKGROUND_COLOR = (0, 0, 0)
 # Translucent black drawn over the level while the game is paused.
@@ -254,10 +256,10 @@ def draw_options(screen, font, rows, back_rect, settings):
     blit_text_centered(screen, font, "Back", back_rect.center)
 
 
-def draw_fps_counter(screen, font, fps):
-    """Draw the FPS counter in the top right corner."""
+def draw_fps_counter(screen, font, fps, top=FPS_COUNTER_MARGIN):
+    """Draw the FPS counter at the right edge of the screen, `top` pixels down."""
     surface = render_outlined_text(font, str(round(fps)), BUTTON_TEXT_COLOR)
-    screen.blit(surface, surface.get_rect(topright=(screen.get_width() - FPS_COUNTER_MARGIN, FPS_COUNTER_MARGIN)))
+    screen.blit(surface, surface.get_rect(topright=(screen.get_width() - FPS_COUNTER_MARGIN, top)))
 
 
 ZOOM_TIME = 0.4  # seconds to zoom between the close-up camera and the whole map
@@ -289,7 +291,8 @@ class Game:
         self.placing_tower = None  # tower type being placed, in the PLACING scene
         # 1 = shown, 0 = faded out: the tower bar, the health bar with the coin counter, and
         # the mode title (see update_hud_fade).
-        self.hud_opacity = {"tower_bar": 1.0, "status": 1.0, "title": 1.0}
+        self.hud_opacity = {"tower_bar": 1.0, "status": 1.0, "title": 1.0, "town": 1.0}
+        self.town_health = TOWN_MAX_HEALTH
         self.grid_overlay = None  # lines around the buildable cells, shown while placing
         self.food_sprites = None
         self.cheats = {key: False for key, _ in CHEAT_ROWS}  # set on the main menu's Cheats screen
@@ -336,7 +339,6 @@ class Game:
         self.menu_buttons = create_menu_buttons(screen_rect, self.button_font)
         self.pause_buttons = create_menu_buttons(screen_rect, self.button_font, PAUSE_BUTTON_LABELS)
         self.game_over_buttons = create_menu_buttons(screen_rect, self.button_font, GAME_OVER_BUTTON_LABELS)
-        self.level_select_buttons = create_menu_buttons(screen_rect, self.button_font, LEVEL_SELECT_LABELS)
         self.option_rows, self.back_rect = create_options_layout(screen_rect, self.button_font)
         self.cheat_rows, self.cheats_back_rect = create_options_layout(screen_rect, self.button_font, CHEAT_ROWS)
         self.build_current_level()
@@ -375,6 +377,7 @@ class Game:
         self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, hud_scale)
         self.health_bar = HealthBar(self.screen.get_rect(), hud_scale)
         self.coin_counter = CoinCounter(self.health_bar, self.fps_font, hud_scale)
+        self.town_health_bar = TownHealthBar(self.screen.get_rect(), hud_scale)
 
     def use_view(self, view):
         """Draw the level through `view`, scaling every sprite to it (cached per scale)."""
@@ -413,6 +416,7 @@ class Game:
             "tower_bar": self.tower_bar.rect,
             "status": self.health_bar.rect.union(self.coin_counter.rect(coins)),
             "title": title[1] if title else None,
+            "town": self.town_health_bar.rect,
         }
 
     def hud_covered(self, name):
@@ -482,6 +486,7 @@ class Game:
     def start_level(self, index):
         """Load a level and start playing it, with the soldier in the middle of the map."""
         self.current_level = index
+        self.town_health = TOWN_MAX_HEALTH
         self.player = None
         self.zoom = 0.0
         self.build_current_level()
@@ -544,8 +549,6 @@ class Game:
             self.handle_demolish_event(event)
         elif self.scene == GAME_OVER:
             self.handle_game_over_event(event)
-        elif self.scene == LEVEL_SELECT:
-            self.handle_level_select_event(event)
 
     def in_gameplay(self):
         """True while the level is shown: playing, paused, or in options opened from pause."""
@@ -557,8 +560,9 @@ class Game:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.menu_buttons:
                 if rect.collidepoint(event.pos):
-                    if label == "Start":
-                        self.scene = LEVEL_SELECT
+                    if label == "Singleplayer":
+                        # Singleplayer starts on a random one of the level layouts.
+                        self.start_level(random.randrange(len(LEVELS)))
                     elif label == "Options":
                         self.options_return_scene = MAIN_MENU
                         self.scene = OPTIONS
@@ -566,19 +570,6 @@ class Game:
                         self.scene = CHEATS
                     elif label == "Exit":
                         self.running = False
-                    return
-
-    def handle_level_select_event(self, event):
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-            # Esc works like the Back button.
-            self.scene = MAIN_MENU
-        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            for index, (label, rect) in enumerate(self.level_select_buttons):
-                if rect.collidepoint(event.pos):
-                    if label == "Back":
-                        self.scene = MAIN_MENU
-                    else:
-                        self.start_level(index)
                     return
 
     def handle_cheats_event(self, event):
@@ -623,10 +614,14 @@ class Game:
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_b:
             self.enter_build_mode()
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_e:
-            table = self.table_in_reach()
-            if table:
+            target = self.e_target()
+            if target is None:
+                pass
+            elif target.ready_to_level:
+                target.level_up()
+            else:
                 self.player.heal(FOOD_HEAL)
-                table.eat()
+                target.eat()
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             name = self.tower_bar.slot_at(event.pos)
             if self.can_afford(name):
@@ -643,6 +638,28 @@ class Game:
         return min(
             tables,
             key=lambda table: math.dist(table.footprint.center, (self.player.x, self.player.y)),
+            default=None,
+        )
+
+    def upgradable_in_reach(self):
+        """The tower ready to level up that the soldier is standing next to (the nearest), or None."""
+        if self.player.dead:
+            return None
+        feet = self.player.feet_rect(self.player.x, self.player.y)
+        towers = [tower for tower in self.towers if tower.ready_to_level and tower.in_reach(feet)]
+        return min(
+            towers,
+            key=lambda tower: math.dist(tower.footprint.center, (self.player.x, self.player.y)),
+            default=None,
+        )
+
+    def e_target(self):
+        """What E acts on: the nearer of the table with food and the tower ready to level up
+        that the soldier is standing next to, or None."""
+        candidates = [thing for thing in (self.table_in_reach(), self.upgradable_in_reach()) if thing]
+        return min(
+            candidates,
+            key=lambda thing: math.dist(thing.footprint.center, (self.player.x, self.player.y)),
             default=None,
         )
 
@@ -760,11 +777,11 @@ class Game:
                     return
 
     def handle_game_over_event(self, event):
-        """Try Again restarts the current level; Exit returns to the main menu."""
+        """Retry restarts the same level layout; Exit returns to the main menu."""
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.game_over_buttons:
                 if rect.collidepoint(event.pos):
-                    if label == "Try Again":
+                    if label == "Retry":
                         self.start_level(self.current_level)
                     elif label == "Exit":
                         self.scene = MAIN_MENU
@@ -787,16 +804,24 @@ class Game:
                 tower.overlay = None
             else:
                 tower.overlay = DEMOLISH_HOVER_OVERLAY if tower is hovered else DEMOLISH_OVERLAY
-        # The food table the soldier can eat from gets a white outline and the flashing E key.
-        reachable = self.table_in_reach() if self.scene == LEVEL else None
+        # What E acts on gets the flashing E key: the food table the soldier can eat from (also
+        # a white outline) or the tower he can level up.
+        e_target = self.e_target() if self.scene == LEVEL else None
         for tower in self.towers:
-            tower.highlighted = tower is reachable
-        prompts = [EatPrompt(reachable)] if reachable else []
+            tower.highlighted = tower is e_target
+            # Towers ready to level up: a blinking white border and the LEVEL UP sign.
+            tower.ready_glow = self.scene == LEVEL and tower.ready_to_level
+        prompts = []
+        if e_target is not None:
+            prompts.append(UpgradePrompt(e_target) if e_target.ready_to_level else EatPrompt(e_target))
+        signs = [LevelUpSign(tower) for tower in self.towers if tower.ready_glow]
+        # In build mode every tower and building with levels shows its level on a badge.
+        badges = [LevelBadge(tower) for tower in self.towers if self.scene == PLACING and tower.has_levels]
         font = self.build_timer_fonts[self.level_view.scale]
         timers = [BuildTimer(tower, font) for tower in self.towers if tower.countdown() is not None]
         # Floating food and the E key are drawn in front of every sprite (canopies, the soldier).
         foods = [FloatingFood(tower) for tower in self.towers if getattr(tower, "food", None)]
-        overlays = [*self.projectiles, *self.hidden_tower_outlines(), *timers, *foods, *prompts, self.player_marker]
+        overlays = [*self.projectiles, *self.hidden_tower_outlines(), *timers, *foods, *signs, *prompts, *badges, self.player_marker]
         self.level_view.draw(target, actors, overlays, ground_overlays)
 
     def draw_level_background(self, dimmed):
@@ -824,6 +849,8 @@ class Game:
             self.coin_counter.draw(surface, INFINITE_MONEY_TEXT if infinite else self.coins)
 
         self.draw_faded(opacity["status"], rects["status"], draw_status)
+        self.draw_faded(opacity["town"], rects["town"],
+                        lambda surface: self.town_health_bar.draw(surface, self.town_health, TOWN_MAX_HEALTH))
         title = self.mode_title()
         if title:
             self.draw_faded(opacity["title"], title[1], lambda surface: surface.blit(*title))
@@ -843,15 +870,15 @@ class Game:
             draw_menu(self.screen, self.title_font, self.button_font, "PAUSED", self.pause_buttons)
         elif self.scene == GAME_OVER:
             draw_menu(self.screen, self.title_font, self.button_font, "GAME OVER", self.game_over_buttons)
-        elif self.scene == LEVEL_SELECT:
-            draw_menu(self.screen, self.title_font, self.button_font, "SELECT LEVEL", self.level_select_buttons)
         elif self.scene == OPTIONS:
             draw_options(self.screen, self.button_font, self.option_rows, self.back_rect, self.settings)
         elif self.scene == CHEATS:
             draw_options(self.screen, self.button_font, self.cheat_rows, self.cheats_back_rect, self.cheats)
 
         if self.settings["show_fps"]:
-            draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps())
+            # In a level the counter goes under the town's health bar.
+            top = self.town_health_bar.rect.bottom + FPS_COUNTER_MARGIN if self.in_gameplay() else FPS_COUNTER_MARGIN
+            draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps(), top)
 
     def update_level(self, dt):
         self.update_zoom(dt)
@@ -879,6 +906,10 @@ class Game:
         for enemy in self.enemies:
             if enemy.died and self.rng.random() < COIN_DROP_CHANCE:
                 self.dropped_coins.append(Coin(self.coin_sprites, (enemy.x, enemy.y), self.level_view, self.rng))
+        for enemy in self.enemies:
+            # An enemy removed without dying walked off the end of the path into the town.
+            if enemy.removed and not enemy.died:
+                self.town_health = max(0, self.town_health - TOWN_DAMAGE)
         self.enemies = [enemy for enemy in self.enemies if not enemy.removed]
 
         feet = self.player.feet_rect(self.player.x, self.player.y)
@@ -895,8 +926,9 @@ class Game:
         self.enemy_arrow.update(dt, self.enemies, self.level_view)
         self.player_marker.update(dt, self.player_hidden())
 
-        # The game over screen appears once the soldier's death animation has played.
-        if self.player.death_finished:
+        # The game over screen appears once the soldier's death animation has played, or at
+        # once when the town has no health left.
+        if self.player.death_finished or self.town_health <= 0:
             self.scene = GAME_OVER
 
     def drop_windmill_coins(self, windmill):

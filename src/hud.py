@@ -1,4 +1,5 @@
-"""In-level HUD: the health bar and coin counter (top left) and the tower bar (bottom)."""
+"""In-level HUD: the health bar and coin counter (top left), the town's health bar (top right)
+and the tower bar (bottom)."""
 
 import math
 import os
@@ -59,6 +60,47 @@ class HealthBar:
             # Full heart above 3/4 health, then 3/4, 1/2 and 1/4 hearts; none at 0.
             heart = HEART_FRAMES - math.ceil(fraction * HEART_FRAMES)
             screen.blit(self.hearts[heart], self.position)
+
+
+# The town's health bar (top right): Town_Health.png is the soldier's bar frame with a castle in
+# place of the heart (made with the PixelLab workbench: two towers with red cone roofs and gold
+# finials, a crenellated gatehouse with an arched gate, on a gold base), 64 x 20: the castle is
+# taller than the heart, so the bar sits TOWN_BAR_TOP pixels lower than in Health_01.png.
+TOWN_FRAME_FILE = "Town_Health.png"
+TOWN_BAR_TOP = 4
+# The red fill's two tones and the gold that replaces them.
+TOWN_FILL_COLORS = {(255, 59, 25): (255, 210, 70), (153, 23, 0): (196, 128, 16)}
+
+
+class TownHealthBar(HealthBar):
+    """The town's health in the top-right corner: the bar empties as enemies reach the end of
+    the path; a castle stands where the soldier's bar has its heart."""
+
+    def __init__(self, screen_rect, scale):
+        super().__init__(screen_rect, scale)
+        frame = pygame.image.load(os.path.join(HEALTH_BAR_DIR, TOWN_FRAME_FILE)).convert_alpha()
+        self.native_size = frame.get_size()
+        self.frame = self.scaled(frame)
+        # The gold fill, moved down with the bar onto a canvas the frame's size.
+        red = self.fill
+        self.fill = pygame.Surface(self.native_size, pygame.SRCALPHA)
+        self.fill.blit(red, (0, TOWN_BAR_TOP))
+        pixels = pygame.PixelArray(self.fill)
+        for red_color, gold in TOWN_FILL_COLORS.items():
+            pixels.replace(red_color, gold)
+        del pixels
+        margin = round(screen_rect.height * HUD_MARGIN_RATIO)
+        self.rect = self.frame.get_rect(topright=(screen_rect.right - margin, margin))
+        self.position = self.rect.topleft
+
+    def draw(self, screen, health, max_health):
+        fraction = max(0.0, min(1.0, health / max_health))
+        screen.blit(self.frame, self.position)
+        if fraction > 0:
+            if self.cached_fill[0] != fraction:
+                width = HEALTH_FILL_LEFT + round(HEALTH_FILL_WIDTH * fraction)
+                self.cached_fill = (fraction, self.scaled(self.fill.subsurface((0, 0, width, self.native_size[1]))))
+            screen.blit(self.cached_fill[1], self.position)
 
 
 TOWER_UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "UI", "Towers")

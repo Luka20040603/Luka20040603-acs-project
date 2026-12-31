@@ -111,8 +111,8 @@ SWORD_COOLDOWN = 0.5  # used when the swing missed
 SWORD_COOLDOWN_MARGIN = 0.1
 
 # Bow: used when no enemy is in sword range, on enemies whose feet are in the soldier's grid
-# cell or one of the 8 cells around it (like the towers' range); of those, the right-most one
-# (the closest to leaving the map) is shot.
+# cell or one of the 8 cells around it (like the towers' range); of those, the one nearest the
+# exit (the least route left to walk) is shot.
 BOW_RANGE_CELLS = 1
 BOW_RELEASE_FRAME = 7  # frame of the bow animation where the arrow leaves
 # The draw (the frames before the release) is slowed down to BOW_DRAW_TIME seconds; the release
@@ -194,13 +194,14 @@ class Player:
         return cell.inflate(2 * BOW_RANGE_CELLS * cell_width, 2 * BOW_RANGE_CELLS * cell_height)
 
     def bow_target(self, enemies):
-        """The right-most targetable enemy in the bow area (edges count as inside, as for towers)."""
+        """The targetable enemy in the bow area nearest the exit along its route (edges count as
+        inside, as for towers)."""
         area = self.bow_area()
         in_area = [
             enemy for enemy in enemies
             if enemy.targetable and area.left <= enemy.x <= area.right and area.top <= enemy.y <= area.bottom
         ]
-        return max(in_area, key=lambda enemy: (enemy.x, enemy.next_waypoint), default=None)
+        return min(in_area, key=lambda enemy: enemy.distance_to_exit(), default=None)
 
     def choose_attack(self, enemies):
         """Return (weapon, target): the sword if an enemy is close enough, else the bow, else None."""

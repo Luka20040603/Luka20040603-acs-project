@@ -24,7 +24,7 @@ A tower defense game written in Python with Pygame.
 | Tool | Model (pinned tag) | Used for |
 |------|--------------------|----------|
 | Claude Code (CLI) | `claude-opus-5-5` (Claude Opus 5.5) | Code generation and project setup |
-| PixelLab MCP server (via Claude Code) | PixelLab `create_map_object` (style-matched to the level map), `create_image_pixflux`, `create_image_pixen` | Pixel art generation: the tower bases, the cannon and the cannonball |
+| PixelLab MCP server (via Claude Code) | PixelLab `create_map_object` (style-matched to the level map), `create_image_pixflux`, `create_image_pixen`, `create_image_pro_flash`, `pixelart_workbench` | Pixel art generation: the tower bases, the cannonball, the wizard tower, the buildings, the banner cloth and the town health bar |
 
 Some debugging may be done by hand.
 

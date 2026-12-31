@@ -20,6 +20,7 @@ from tower import (
     PLACEMENT_ALPHA,
     VALID_TINT,
     BUILD_TIME,
+    LEVEL_PRODUCTION_INTERVAL,
     Tower,
     load_image,
     scale_image,
@@ -35,6 +36,7 @@ BUILDING_TYPES = {
         "file": os.path.join(BUILDINGS_DIR, "Food_Table.png"),
         "cost": 10,
         "food_interval": 30.0,  # seconds between food drops (placeholder)
+        "level_every": 2,  # levels up after every 2 food items it makes (placeholder)
     },
     "windmill": {
         # Generated with PixelLab (create_image_pro_flash, the cannon/ballista base as the style
@@ -51,15 +53,16 @@ BUILDING_TYPES = {
         "sail_fps": 8,  # 24 frames per full turn: one turn every 3 s
         "cost": 10,
         "coin_interval": 10.0,  # seconds between coins
+        "level_every": 5,  # levels up after every 5 coins it drops (placeholder)
     },
 }
 
 # Windmill coins land this far (map pixels) beyond the windmill, in one of 8 directions: beyond
 # its cell at the sides and bottom, beyond the top of its sprite to the north (so the sails and
 # cap never hide a coin).
-WINDMILL_COIN_DISTANCE = (10, 16)
+WINDMILL_COIN_DISTANCE = (6, TILE_SIZE * 2 / 3)  # at most 2/3 of a tile
 WINDMILL_COIN_SEARCH_STEP = 4  # map pixels between the rings searched when all 8 directions are blocked
-WINDMILL_COIN_SEARCH_MAX = 3 * 48  # farthest (map pixels, from the cell's edge) that search goes
+WINDMILL_COIN_SEARCH_MAX = 2 * 48  # farthest (map pixels, from the cell's edge) that search goes
 WINDMILL_COIN_SEARCH_ANGLES = 24  # spots tried on each ring
 
 FOOD_FLOAT_HEIGHT = 3  # map pixels between the table's top and the floating food
@@ -175,8 +178,15 @@ class FoodTable(Tower):
         self.overlay = None
         self.highlighted = False  # white outline while the player can eat (set by Game.draw_level)
         self.build_time_left = BUILD_TIME
-        self.food_time_left = self.tower_type["food_interval"]
+        self.level = 1
+        self.produced = 0  # food items made, toward its next level
+        self.ready_glow = False
+        self.food_time_left = self.food_interval
         self.food = None  # the floating Food, if there is one
+
+    @property
+    def food_interval(self):
+        return self.tower_type["food_interval"] * LEVEL_PRODUCTION_INTERVAL[self.level - 1]
 
     def countdown(self):
         if self.building:
@@ -196,11 +206,12 @@ class FoodTable(Tower):
         if self.food_time_left <= 0:
             top = self.footprint.bottom - self.sprite.native_image.get_height() * SPRITE_SCALE
             self.food = Food(self.sprite.food_sprites, (self.footprint.centerx, top - FOOD_FLOAT_HEIGHT))
+            self.produced += 1
 
     def eat(self):
         """Remove the food and start the countdown to the next one."""
         self.food = None
-        self.food_time_left = self.tower_type["food_interval"]
+        self.food_time_left = self.food_interval
 
     def food_screen_rect(self, view):
         """Screen rect of the floating food, bobbing by whole map pixels."""
@@ -283,9 +294,16 @@ class Windmill(Tower):
         self.overlay = None
         self.highlighted = False
         self.build_time_left = BUILD_TIME
-        self.coin_time_left = self.tower_type["coin_interval"]
+        self.level = 1
+        self.produced = 0  # coins dropped, toward its next level
+        self.ready_glow = False
+        self.coin_time_left = self.coin_interval
         self.coins_ready = 0  # coins due to drop (handled by Game.update_level)
         self.sail_time = 0.0  # seconds the sails have turned (only while the level runs)
+
+    @property
+    def coin_interval(self):
+        return self.tower_type["coin_interval"] * LEVEL_PRODUCTION_INTERVAL[self.level - 1]
 
     def countdown(self):
         return self.build_time_left if self.building else self.coin_time_left
@@ -298,7 +316,8 @@ class Windmill(Tower):
         self.coin_time_left -= dt
         if self.coin_time_left <= 0:
             self.coins_ready += 1
-            self.coin_time_left += self.tower_type["coin_interval"]
+            self.produced += 1
+            self.coin_time_left += self.coin_interval
 
     def images(self, view):
         if self.building:
@@ -316,8 +335,9 @@ class Windmill(Tower):
 
     @property
     def entrance(self):
-        """Where its coins start (map pixels): its door, at the bottom centre of its cell."""
-        return (self.footprint.centerx, self.footprint.bottom - 2)
+        """Where its coins start (map pixels): its door, at the bottom centre of its cell (so a
+        coin is drawn in front of the windmill from the start; see Coin.base_y)."""
+        return (self.footprint.centerx, self.footprint.bottom)
 
     def coin_landing(self, coin_size, map_rect, blockers, reachable, rng):
         """Where the next coin lands (its bottom centre, map pixels): a spot just outside the

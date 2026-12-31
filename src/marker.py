@@ -1,6 +1,6 @@
 """Arrows: one above the soldier while at least half of him is hidden behind a tower or
 decor (such as a tree canopy), pointing down at him and bobbing slowly up and down; and one
-at the screen edge pointing to the right-most enemy while that enemy is off screen."""
+at the screen edge pointing to the enemy nearest the exit while that enemy is off screen."""
 
 import functools
 import math
@@ -179,8 +179,8 @@ EDGE_ARROW_GAP = 4  # map pixels between the edge arrow and the screen edge
 
 
 class EnemyArrow:
-    """The marker arrow at the screen edge, pointing to the right-most enemy (the one closest
-    to leaving the map: the routes never go left) while that enemy is off screen."""
+    """The marker arrow at the screen edge, pointing to the enemy nearest the exit (the least
+    route left to walk, `Enemy.distance_to_exit`) while that enemy is off screen."""
 
     def __init__(self):
         native = build_marker_image()
@@ -200,8 +200,8 @@ class EnemyArrow:
 
     def update(self, dt, enemies, view):
         targets = [enemy for enemy in enemies if enemy.targetable]
-        # Right-most; on a tie (a vertical stretch of the route), the one further along it.
-        self.target = max(targets, key=lambda enemy: (enemy.x, enemy.next_waypoint), default=None)
+        # The one nearest the exit along its route.
+        self.target = min(targets, key=lambda enemy: enemy.distance_to_exit(), default=None)
         visible = self.target is not None and not view.is_on_screen(self.target.x, self.target.body_y)
         if visible and not self.visible:
             self.time = 0.0

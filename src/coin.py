@@ -23,6 +23,9 @@ COIN_DROP_CHANCE = 0.10  # chance that a killed enemy drops a coin
 COIN_FLY_TIME = 0.4  # seconds from the body to the ground
 COIN_FLY_HEIGHT = 10  # map pixels at the top of the hop
 COIN_FLY_DISTANCE = (10, 18)  # map pixels between the body and where the coin lands
+# A longer hop (a windmill's coin) is the same hop scaled up, like a throw under the same
+# gravity: its height grows with the distance and its time with the square root of the height.
+COIN_FLY_REFERENCE = sum(COIN_FLY_DISTANCE) / 2  # the distance COIN_FLY_TIME and COIN_FLY_HEIGHT are for
 COIN_FLY_TRIES = 12  # random landing spots tried before it lands on the body's spot
 # Seconds a landed coin lies on the ground before it can be picked up, so it is seen resting
 # there even when the soldier stands where it lands.
@@ -79,6 +82,9 @@ class Coin:
         self.start = position
         self.landing = landing if landing is not None else self.choose_landing(position, view, rng)
         self.x, self.y = position  # ground position (bottom centre), map pixels
+        stretch = max(1.0, math.dist(position, self.landing) / COIN_FLY_REFERENCE)
+        self.fly_time = COIN_FLY_TIME * math.sqrt(stretch)
+        self.fly_height = COIN_FLY_HEIGHT * stretch
         self.height = 0.0  # map pixels above the ground while flying
         self.time = 0.0  # seconds since it was dropped
         self.removed = False
@@ -100,11 +106,11 @@ class Coin:
 
     @property
     def landed(self):
-        return self.time >= COIN_FLY_TIME
+        return self.time >= self.fly_time
 
     @property
     def can_be_picked_up(self):
-        return self.time >= COIN_FLY_TIME + COIN_PICKUP_DELAY
+        return self.time >= self.fly_time + COIN_PICKUP_DELAY
 
     @property
     def rect(self):
@@ -112,25 +118,27 @@ class Coin:
 
     @property
     def base_y(self):
-        return self.y
+        # In the air it stays just in front of what it hopped out of (a windmill's coin flies
+        # over the windmill, whose base is the coin's start).
+        return self.y if self.landed else max(self.y, self.start[1] + 0.5)
 
     def update(self, dt):
         self.time += dt
         if self.landed:
             self.x, self.y = self.landing
             self.height = 0.0
-            if self.time >= COIN_FLY_TIME + FOOD_LIFETIME + FOOD_BLINK_TIME:
+            if self.time >= self.fly_time + FOOD_LIFETIME + FOOD_BLINK_TIME:
                 self.removed = True
             return
-        t = self.time / COIN_FLY_TIME
+        t = self.time / self.fly_time
         self.x = self.start[0] + (self.landing[0] - self.start[0]) * t
         self.y = self.start[1] + (self.landing[1] - self.start[1]) * t
-        self.height = 4 * COIN_FLY_HEIGHT * t * (1 - t)
+        self.height = 4 * self.fly_height * t * (1 - t)
 
     def draw(self, screen, view):
         index = int(self.time * COIN_FPS) % len(self.sprites.images)
         image = self.sprites.images[index]
-        age = self.time - COIN_FLY_TIME
+        age = self.time - self.fly_time
         if age >= FOOD_LIFETIME and int((age - FOOD_LIFETIME) / FOOD_BLINK_INTERVAL) % 2 == 0:
             image = self.sprites.white_images[index]
         rect = self.rect

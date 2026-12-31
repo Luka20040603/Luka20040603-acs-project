@@ -160,6 +160,16 @@ class Enemy:
         if self.next_waypoint >= len(self.path):
             self.removed = True
 
+    def distance_to_exit(self):
+        """Map pixels left to walk along the route to its end (the exit)."""
+        if self.next_waypoint >= len(self.path):
+            return 0
+        x, y = self.path[self.next_waypoint]
+        distance = math.hypot(x - self.x, y - self.y)
+        for (x0, y0), (x1, y1) in zip(self.path[self.next_waypoint:], self.path[self.next_waypoint + 1:]):
+            distance += math.hypot(x1 - x0, y1 - y0)
+        return distance
+
     def draw(self, screen, view):
         loop = self.state in ("walk", "idle")
         index = self.sheet.frame_index(self.state, self.animation_time, loop=loop)
