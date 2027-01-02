@@ -8,6 +8,7 @@ import pygame
 from animation import SpriteSheet
 from level import TILE_SIZE
 from projectile import Arrow
+import sound
 from tower import GRID_CELL_TILES
 
 SOLDIER_DIR = os.path.join(
@@ -94,15 +95,16 @@ def walking_attack_frames(sheet, attack):
     return frames
 
 
-PLAYER_MAX_HEALTH = 100  # an enemy hit takes 25, so 4 hits end the game
+PLAYER_MAX_HEALTH = 100  # an enemy hit takes 20 before enrage, so 5 hits end the game
 
 PLAYER_SPEED = 64  # map pixels per second (4 tiles per second)
 FEET_SIZE = (15, 8)  # collision box at the soldier's feet, in map pixels
 
 # Sword: used on enemies within SWORD_RANGE (map pixels between feet).
 SWORD_RANGE = 33
-SWORD_DAMAGE = 25  # 4 hits kill an enemy with 100 health
+SWORD_DAMAGE = 25  # 2 hits kill an enemy before enrage (ENEMY_HEALTH 50)
 SWORD_HIT_FRAME = 3  # frame of the swing where the hit lands
+WEAPON_PUT_AWAY_TIME = 3.0  # seconds without attacking after which his next attack draws the weapon again
 SWORD_REACH = SWORD_RANGE + 12  # the hit still lands if the target stepped back a bit
 # Pause after a sword swing before the soldier can attack again. After a hit it lasts
 # until the enemy has played its hurt animation and one full attack (plus a margin),
@@ -144,6 +146,8 @@ class Player:
         self.attack_hit_done = False
         self.attack_cooldown = 0.0  # seconds until the next attack is allowed
         self.sword_hit_target = None  # the enemy this swing hit, if any
+        self.drawn_weapon = None  # the weapon he has out ("sword" or "bow"), for the draw sounds
+        self.idle_time = 0.0  # seconds since his last attack; after WEAPON_PUT_AWAY_TIME he draws again
         self.health = PLAYER_MAX_HEALTH
         self.hurt = False  # playing the hurt animation: no moving or attacking
         self.death_finished = False  # the death animation has played to the end
@@ -172,9 +176,16 @@ class Player:
             self.animation_time = 0.0
 
     def start_attack(self, weapon, target):
-        """Attack a target with "sword" or "bow" (ignored if an attack is already playing)."""
+        """Attack a target with "sword" or "bow" (ignored if an attack is already playing).
+
+        He pulls the weapon out (its draw sound) when he switches weapon or hasn't attacked for
+        WEAPON_PUT_AWAY_TIME, not on every attack of a fight."""
         if self.attacking:
             return
+        if weapon != self.drawn_weapon or self.idle_time >= WEAPON_PUT_AWAY_TIME:
+            sound.play_combat_sound("sword_draw" if weapon == "sword" else "bow_draw")
+        self.drawn_weapon = weapon
+        self.idle_time = 0.0
         self.attacking = True
         self.attack_target = target
         self.attack_hit_done = False
@@ -231,14 +242,25 @@ class Player:
             if self.distance_to(target) <= SWORD_REACH:
                 target.take_hit(SWORD_DAMAGE, interrupts_attack=True)
                 self.sword_hit_target = target
+                sound.play_combat_sound("sword_impact")
         else:
             offset_x, offset_y = BOW_ARROW_OFFSET
             start = (self.x + (offset_x if self.facing_right else -offset_x), self.y + offset_y)
             projectiles.append(Arrow(start, target))
+            sound.play_combat_sound("bow_shot")
 
     @property
     def dead(self):
         return self.health <= 0
+
+    # What the bow demons' arrows need from a target (see projectile.DemonArrow).
+    @property
+    def body_y(self):
+        return self.y - 12
+
+    @property
+    def targetable(self):
+        return not self.dead
 
     def heal(self, amount):
         if not self.dead:
@@ -275,6 +297,8 @@ class Player:
             self.animation_time += dt
             self.death_finished = self.animation_time >= self.sheet.duration("death")
             return
+        if not self.attacking:
+            self.idle_time += dt
         if self.hurt:
             self.animation_time += dt
             self.attack_cooldown = max(0.0, self.attack_cooldown - dt)

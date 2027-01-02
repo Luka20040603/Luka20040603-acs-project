@@ -29,14 +29,18 @@ from tower import (
 
 BUILDINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "Buildings")
 
+# Food tables and windmills have health only for the wild orcs (src/orc.py), whose axe takes 20
+# a hit; at 0 the building disappears (Game.update_level). Bow demons never shoot them.
+BUILDING_MAX_HEALTH = 200
+
 BUILDING_TYPES = {
     "food_table": {
         # Generated with PixelLab after Inspiration/food table.png, in the game's top-down view
         # (outline recoloured to the towers' (20, 16, 18), ground shadow added between the legs).
         "file": os.path.join(BUILDINGS_DIR, "Food_Table.png"),
         "cost": 10,
-        "food_interval": 30.0,  # seconds between food drops (placeholder)
-        "level_every": 2,  # levels up after every 2 food items it makes (placeholder)
+        "food_interval": 25.0,  # seconds between food drops: 50 health, 2.5 enemy hits, every 25 s
+        "level_every": 2,  # levels up after every 2 food items it makes
     },
     "windmill": {
         # Generated with PixelLab (create_image_pro_flash, the cannon/ballista base as the style
@@ -51,9 +55,9 @@ BUILDING_TYPES = {
         "sails_file": os.path.join(BUILDINGS_DIR, "Windmill_Sails.png"),
         "sail_frames": 6,
         "sail_fps": 8,  # 24 frames per full turn: one turn every 3 s
-        "cost": 10,
-        "coin_interval": 10.0,  # seconds between coins
-        "level_every": 5,  # levels up after every 5 coins it drops (placeholder)
+        "cost": 15,
+        "coin_interval": 12.0,  # seconds between coins: 5 a minute, pays for itself in 3 minutes
+        "level_every": 5,  # levels up after every 5 coins it drops
     },
 }
 
@@ -183,6 +187,8 @@ class FoodTable(Tower):
         self.ready_glow = False
         self.food_time_left = self.food_interval
         self.food = None  # the floating Food, if there is one
+        self.health = BUILDING_MAX_HEALTH  # orcs hack at it; at 0 it is gone
+        self.removed = False
 
     @property
     def food_interval(self):
@@ -300,6 +306,8 @@ class Windmill(Tower):
         self.coin_time_left = self.coin_interval
         self.coins_ready = 0  # coins due to drop (handled by Game.update_level)
         self.sail_time = 0.0  # seconds the sails have turned (only while the level runs)
+        self.health = BUILDING_MAX_HEALTH  # orcs hack at it; at 0 it is gone
+        self.removed = False
 
     @property
     def coin_interval(self):

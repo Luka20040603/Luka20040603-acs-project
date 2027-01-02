@@ -19,7 +19,12 @@ COIN_SCALE = 0.75  # half the sprite scale (1.5): 12 x 12 map pixels, 15 x 15 wi
 COIN_OUTLINE_COLOR = (20, 16, 18)  # the crossbow's outline colour
 COIN_OUTLINE_WIDTH = 2
 
-COIN_DROP_CHANCE = 0.10  # chance that a killed enemy drops a coin
+COIN_DROP_CHANCE = 0.5  # chance that a killed enemy drops a coin before enrage...
+ENRAGE_COIN_DROP = 0.025  # ...falling by this per enrage level (25% at level 10)
+
+
+def coin_drop_chance(enrage):
+    return COIN_DROP_CHANCE - ENRAGE_COIN_DROP * enrage
 COIN_FLY_TIME = 0.4  # seconds from the body to the ground
 COIN_FLY_HEIGHT = 10  # map pixels at the top of the hop
 COIN_FLY_DISTANCE = (10, 18)  # map pixels between the body and where the coin lands

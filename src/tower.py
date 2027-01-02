@@ -8,7 +8,6 @@ import pygame
 
 from animation import SPRITE_SCALE, angle_toward, remember_scales, rotate_offset, rotated
 from level import PATH, TILE_SIZE
-from projectile import ARROW_DAMAGE
 from text import render_outlined_text
 from upgrade import ready_outline, ready_outline_alpha
 
@@ -33,6 +32,7 @@ CUSTOM_TOWERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..
 TOWER_TYPES = {
     "ballista": {
         "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Base.png"),  # same base as the cannon
+        "rubble_file": os.path.join(CUSTOM_TOWERS_DIR, "Rubble.png"),  # left when it is destroyed
         # Frame 0 is the loaded crossbow at rest, then (like the pack's crossbow) the shot,
         # the arms settling and, in the last reload_frames, the string being slowly pulled
         # back. The frames have no bolt: the projectile sprite is drawn on the crossbow while
@@ -41,8 +41,9 @@ TOWER_TYPES = {
         "weapon_frame": (32, 32),
         "weapon_fps": 12,  # loaded, shot and arms settling
         "reload_frames": 9,
-        "reload_time": 2.4,  # seconds to pull the string back (the reload frames)
+        "reload_time": 0.55,  # seconds to pull the string back (the reload frames), within the fire interval at level 3
         "weapon_release_frame": 1,  # the frame where the bolt leaves the crossbow
+        "shot_sound": "ballista_shot",  # sound.COMBAT_SOUNDS name, played when it fires (on screen)
         "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_01_Bolt.png"),
         "projectile_frame": (6, 20),
         # Where the projectile starts, from the pivot (weapon pixels, pointing up); with
@@ -60,16 +61,21 @@ TOWER_TYPES = {
         "weapon_pivot": (16, 17),  # middle of the crossbow, placed on the platform (weapon pixels)
         "turn_speed": 180,  # turns smoothly like the cannon (see the cannon's entry)
         "aim_tolerance": 5,
+        # Balance: the three towers deal about the same damage per coin (2-2.5 per second per coin);
+        # the dearer ones deal more per grid cell, which is the scarce thing. The ballista is the
+        # cheap, fast single-target tower: 25 every 1.25 s = 20 damage per second for 8 coins.
         "cost": 5,
+        "max_health": 100,  # cheap but fragile: half the other towers' health
         # Shoots enemies standing in its own grid cell or the cells around it (1 = the 8
         # neighbouring cells, a 3 x 3-cell square).
         "range_cells": 1,
-        "fire_interval": 3.0,  # seconds between shots (the whole animation takes about 2.8 s)
-        "damage": ARROW_DAMAGE,  # same as the soldier's bow
+        "fire_interval": 1.25,  # seconds between shots (the whole animation takes about 1 s)
+        "damage": 17,  # 3 hits on a new enemy (50 health); the soldier's arrows deal 25
         "projectile_speed": 160,  # map pixels per second, same as the soldier's arrows
     },
     "cannon": {
         "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Base.png"),
+        "rubble_file": os.path.join(CUSTOM_TOWERS_DIR, "Rubble.png"),
         # Frame 0 is the cannon at rest; it is pushed back 3 map pixels when it fires and
         # slides back into place. Each frame holds the whole cannon; 36 px tall for the recoil.
         "weapon_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Weapon.png"),
@@ -78,6 +84,7 @@ TOWER_TYPES = {
         "reload_frames": 0,
         "reload_time": 0,
         "weapon_release_frame": 1,  # the frame where the cannonball leaves the barrel
+        "shot_sound": "cannon_shot",
         "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_02_Ball.png"),
         "projectile_frame": (10, 10),
         "projectile_rest": (0, -16),  # the muzzle
@@ -95,17 +102,21 @@ TOWER_TYPES = {
         # snapping, and fires once it points within aim_tolerance degrees of it.
         "turn_speed": 180,
         "aim_tolerance": 5,
+        # The heavy tower: 75 every 3 s = 25 damage per second for 12 coins (kills a calm enemy in 2 shots).
         "cost": 10,
         "range_cells": 1,
         "fire_interval": 3.0,
-        "damage": 50,
+        "damage": 30,  # 2 hits on a new enemy
         "projectile_speed": 120,
     },
     "wizard": {
         "base_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_03_Base.png"),
+        # Its own rubble: the dark stone base with the glowing doorway and broken roof crystals.
+        "rubble_file": os.path.join(CUSTOM_TOWERS_DIR, "Rubble_Wizard.png"),
         "weapon_file": None,  # no weapon: the fireball appears on the roof and flies from there
         "reload_frames": 0,
         "weapon_release_frame": 0,
+        "shot_sound": "fireball_shot",
         "projectile_file": os.path.join(CUSTOM_TOWERS_DIR, "Tower_03_Fireball.png"),
         # 5 frames after Inspiration/trailing fireaball.gif: an uneven flickering core and a
         # ragged back burning off into flames and embers.
@@ -120,11 +131,11 @@ TOWER_TYPES = {
         "impact_fps": 12,
         "impact_scale": 0.5,
         "platform": (16, 9),  # middle of the roof (base pixels)
+        # The strongest per cell: 50 every 1.6 s = 31 damage per second for 16 coins.
         "cost": 15,
-        # Placeholder stats, like the cannon's.
         "range_cells": 1,
-        "fire_interval": 3.0,
-        "damage": 50,
+        "fire_interval": 1.6,
+        "damage": 25,  # 2 hits on a new enemy
         "projectile_speed": 120,
     },
 }
@@ -136,11 +147,12 @@ FOOTPRINT_TILES = (3, 3)
 GRID_CELL_TILES = FOOTPRINT_TILES
 # Levels: a tower starts at level 1 and can level up (with E, see Game.upgradable_in_reach) once
 # it has killed LEVEL_KILLS[level - 1] enemies in total. Each level multiplies the tower type's
-# damage and fire interval (placeholder values).
+# damage and fire interval: a level 3 tower deals 1.8 / 0.8 = 2.25 times the damage per second,
+# keeping up (together with more towers) with enemies that have 2.2 times the health at enrage 10.
 MAX_LEVEL = 3
-LEVEL_KILLS = (5, 15)  # total kills to reach level 2 and level 3
-LEVEL_DAMAGE = (1.0, 1.5, 2.0)
-LEVEL_FIRE_INTERVAL = (1.0, 0.85, 0.7)
+LEVEL_KILLS = (8, 25)  # total kills to reach level 2 and level 3
+LEVEL_DAMAGE = (1.0, 1.4, 1.8)
+LEVEL_FIRE_INTERVAL = (1.0, 0.9, 0.8)
 # Buildings level up too, after every `level_every` items they make (see building.py); each
 # level multiplies their production interval.
 LEVEL_PRODUCTION_INTERVAL = (1.0, 0.85, 0.7)
@@ -150,6 +162,14 @@ BUILD_TIME = 10.0
 # The construction site (drawn after Inspiration/tower buillding.png), 32 x 32 like a tower base.
 CONSTRUCTION_FILE = os.path.join(CUSTOM_TOWERS_DIR, "Construction.png")
 BUILD_TIMER_HEIGHT = 8  # countdown font size, in map pixels
+BUILD_TIMER_VISIBLE_HEIGHT = 7  # map pixels from the countdown's bottom to its digits' top (the font leaves space above them)
+# Attack towers can be shot by bow demons; at 0 health a tower becomes rubble (25 calm arrows, 15 at enrage 10).
+# A type's "max_health" overrides it (the ballista has 100).
+TOWER_MAX_HEALTH = 200
+# The small health bar above a damaged tower, in sprite pixels (drawn at SPRITE_SCALE).
+TOWER_HEALTH_BAR_SIZE = (18, 4)  # with its 1 px outline
+TOWER_HEALTH_BAR_GAP = 2  # map pixels between the tower and the bar
+TOWER_HEALTH_COLORS = {"outline": (20, 16, 18), "empty": (54, 44, 48), "fill": (214, 52, 40), "shine": (246, 110, 80)}
 BUILD_TIMER_OUTLINE = 1  # countdown outline width, in map pixels
 BUILD_TIMER_COLOR = (255, 255, 255)
 GRID_LINE_COLOR = (255, 255, 255)
@@ -268,6 +288,7 @@ class TowerSprite:
             load_image(tower_type["impact_file"]), tower_type["impact_frame"], tower_type["impact_frames"]
         )
         self.native_construction = load_image(CONSTRUCTION_FILE)
+        self.rubble = RubbleSprite(tower_type["rubble_file"])  # what is left when it is destroyed
         self.scale = None
 
     @remember_scales
@@ -329,6 +350,36 @@ def grid_cells(map_rect):
     for row in range(0, map_rect.height // TILE_SIZE - rows + 1, rows):
         for column in range(0, map_rect.width // TILE_SIZE - columns + 1, columns):
             yield footprint_at(column, row)
+
+
+# The soldier is blocked by the bottom COLLIDER_ROWS rows (sprite pixels) of a tower's or building's
+# image, up from its lowest fully opaque row (soft shadows don't block): its base on the ground.
+COLLIDER_ROWS = 16
+# Beside a tower the soldier's feet are above its bottom edge, so he is drawn behind it: the
+# box is widened by this many map pixels on both sides so his body (up to 13.5 map px from his
+# feet's centre on his shield side, against the feet box's 7.5) never disappears into its sides.
+COLLIDER_SIDE_MARGIN = 6
+COLLIDER_FRONT_GAP = 3  # map pixels: the collider reaches down to this far above the cell's bottom edge (half the feet box is 4)
+_collider_boxes = {}
+
+
+def collider_box(image, anchor):
+    """The blocking part of an image as (left, top, right, bottom) in sprite pixels relative to
+    `anchor` (the image point on the footprint's bottom centre): the bounding box of its opaque
+    pixels in the bottom COLLIDER_ROWS rows (a box, so rounded corners and gaps, like between a
+    table's legs, block too). Cached per image."""
+    key = (id(image), anchor)
+    if key not in _collider_boxes:
+        width, height = image.get_size()
+        opaque = [(x, y) for y in range(height) for x in range(width) if image.get_at((x, y)).a == 255]
+        lowest = max(y for _, y in opaque)
+        band = [(x, y) for x, y in opaque if y > lowest - COLLIDER_ROWS]
+        box = (
+            min(x for x, _ in band) - anchor[0], lowest - COLLIDER_ROWS + 1 - anchor[1],
+            max(x for x, _ in band) + 1 - anchor[0], lowest + 1 - anchor[1],
+        )
+        _collider_boxes[key] = (image, box)  # the image is kept so its id stays unique
+    return _collider_boxes[key][1]
 
 
 def buildable_cells(view, towers):
@@ -398,6 +449,64 @@ class Tower:
         self.level = 1
         self.kills = 0  # enemies its projectiles have killed
         self.ready_glow = False  # draw the blinking border (set by Game.draw_level)
+        self.health = self.max_health  # bow demons' arrows take it; at 0 it turns to rubble
+        self.removed = False  # demolished: arrows still flying at it vanish
+
+    @property
+    def shootable(self):
+        """True for an attack tower (finished or a construction site) that bow demons can shoot."""
+        return self.tower_type in TOWER_TYPES.values() and self.targetable
+
+    # What the bow demons' arrows need from a target: a position, a point to aim at, whether
+    # it can still be hit, and take_hit.
+    @property
+    def x(self):
+        return self.footprint.centerx
+
+    @property
+    def y(self):
+        return self.footprint.bottom
+
+    @property
+    def body_y(self):
+        return self.footprint.centery
+
+    @property
+    def targetable(self):
+        return getattr(self, "health", 0) > 0 and not getattr(self, "removed", False)
+
+    def take_hit(self, damage):
+        self.health = max(0, self.health - damage)
+
+    def colliders(self):
+        """Map rects that block the soldier (one): the bottom of what it shows (see collider_box),
+        so he can walk up to its base and behind its upper part instead of stopping at the cell border."""
+        if self.building:
+            image = self.sprite.native_construction
+            anchor = (image.get_width() / 2, image.get_height())
+        elif hasattr(self.sprite, "native_base"):  # an attack tower: its base, placed by its anchor
+            image, anchor = self.sprite.native_base, self.sprite.native_anchor
+        else:  # a building or rubble: bottom centre on the footprint's bottom centre
+            image = self.sprite.native_image
+            anchor = (image.get_width() / 2, image.get_height())
+        left, top, right, bottom = collider_box(image, anchor)
+        foot_x, foot_y = self.footprint.centerx, self.footprint.bottom
+        x0, y0 = math.floor(foot_x + left * SPRITE_SCALE), math.floor(foot_y + top * SPRITE_SCALE)
+        x1 = math.ceil(foot_x + right * SPRITE_SCALE)
+        # Down to just above the cell's bottom edge (over any shadow), so feet stopped below it are
+        # below the tower's base line too and he is drawn in front of it, never half behind it.
+        y1 = max(math.ceil(foot_y + bottom * SPRITE_SCALE), self.footprint.bottom - COLLIDER_FRONT_GAP)
+        rect = pygame.Rect(x0, y0, x1 - x0, y1 - y0).clip(self.footprint)
+        return [rect.inflate(2 * COLLIDER_SIDE_MARGIN, 0)]
+
+    @property
+    def max_health(self):
+        return self.tower_type.get("max_health", TOWER_MAX_HEALTH)
+
+    @property
+    def damaged(self):
+        """True while an attack tower has lost health (its health bar is shown)."""
+        return 0 < getattr(self, "health", self.max_health) < self.max_health
 
     @property
     def building(self):
@@ -434,6 +543,8 @@ class Tower:
 
     def level_up(self):
         self.level += 1
+        if self.tower_type in TOWER_TYPES.values():
+            self.health = self.max_health  # levelling up repairs it
 
     @property
     def damage(self):
@@ -520,7 +631,10 @@ class Tower:
             elapsed -= duration
         return None
 
+    shot_fired = False  # True on the frame a projectile leaves (buildings and rubble never shoot)
+
     def update(self, dt, enemies, projectiles):
+        self.shot_fired = False
         if self.building:
             self.build_time_left = max(0.0, self.build_time_left - dt)
             return  # a construction site doesn't shoot
@@ -549,6 +663,7 @@ class Tower:
             if self.target.targetable:
                 # The bolt that lay on the crossbow flies off from the same spot and angle.
                 projectiles.append(Bolt(self.sprite, self.loaded_bolt_position(), self.target, self.angle, self))
+                self.shot_fired = True  # Game.update_level plays its shot sound
         if frame is None:
             self.firing = False
 
@@ -602,10 +717,18 @@ class BuildTimer:
     def draw(self, screen, view):
         outline = max(1, round(BUILD_TIMER_OUTLINE * view.scale))
         text = render_outlined_text(self.font, str(math.ceil(self.tower.countdown())), BUILD_TIMER_COLOR, width=outline)
-        # Above the construction site, or above a finished building that is taller (a windmill).
-        tops = [topleft[1] for _, topleft in self.tower.images(view)]
-        top = min([self.tower.construction_rect(view).top, *tops]) - round(view.scale)
-        screen.blit(text, text.get_rect(midbottom=(view.to_screen(self.tower.footprint.centerx, 0)[0], top)))
+        bottom = countdown_bottom(self.tower, view)
+        screen.blit(text, text.get_rect(midbottom=(view.to_screen(self.tower.footprint.centerx, 0)[0], bottom)))
+
+
+def countdown_bottom(tower, view):
+    """Screen y of the bottom of a tower's countdown: above the construction site, or above a finished
+    building that is taller (a windmill), and above a damaged tower's health bar."""
+    tops = [topleft[1] for _, topleft in tower.images(view)]
+    top = min([tower.construction_rect(view).top, *tops]) - round(view.scale)
+    if tower.damaged:
+        top -= health_bar_space(view)
+    return top
 
 
 class Bolt:
@@ -676,3 +799,84 @@ class PlacementPreview:
     def draw(self, screen, view):
         image = self.sprite.valid_preview if self.valid else self.sprite.invalid_preview
         self.sprite.draw(screen, view, self.footprint, image)
+
+
+def health_bar_space(view):
+    """Screen pixels a damaged tower's health bar takes up above it (with its gap)."""
+    return round((TOWER_HEALTH_BAR_SIZE[1] * SPRITE_SCALE + TOWER_HEALTH_BAR_GAP) * view.scale)
+
+
+@functools.lru_cache(maxsize=None)
+def tower_health_bar_image(fraction_pixels, scale):
+    """The small health bar with `fraction_pixels` of its inner width filled, at a view scale."""
+    width, height = TOWER_HEALTH_BAR_SIZE
+    colors = TOWER_HEALTH_COLORS
+    image = pygame.Surface((width, height), pygame.SRCALPHA)
+    image.fill(colors["outline"], (1, 0, width - 2, height))
+    image.fill(colors["outline"], (0, 1, width, height - 2))
+    image.fill(colors["empty"], (1, 1, width - 2, height - 2))
+    if fraction_pixels:
+        image.fill(colors["fill"], (1, 1, fraction_pixels, height - 2))
+        image.fill(colors["shine"], (1, 1, fraction_pixels, 1))
+    return scale_image(image, scale * SPRITE_SCALE)
+
+
+class TowerHealthBar:
+    """A damaged attack tower's health above it, drawn as an overlay (so nothing covers it)."""
+
+    def __init__(self, tower):
+        self.tower = tower
+
+    def draw(self, screen, view):
+        inner = TOWER_HEALTH_BAR_SIZE[0] - 2
+        filled = max(1, round(inner * self.tower.health / self.tower.max_health))
+        image = tower_health_bar_image(filled, view.scale)
+        top = min(topleft[1] for _, topleft in self.tower.images(view))
+        bottom = top - round(TOWER_HEALTH_BAR_GAP * view.scale)
+        screen.blit(image, image.get_rect(midbottom=(view.to_screen(self.tower.footprint.centerx, 0)[0], bottom)))
+
+
+RUBBLE_TYPE = {"name": "rubble", "cost": 0}  # demolishing rubble refunds nothing
+
+
+class RubbleSprite:
+    """The rubble image, scaled like a tower's base (bottom centre on the footprint's bottom centre)."""
+
+    def __init__(self, file):
+        self.tower_type = RUBBLE_TYPE
+        self.native_image = pygame.image.load(file).convert_alpha()
+        self.scale = None
+
+    @remember_scales
+    def set_scale(self, scale):
+        if scale == self.scale:
+            return
+        self.scale = scale
+        self.image = scale_image(self.native_image, scale * SPRITE_SCALE)
+
+    def topleft(self, view, footprint):
+        screen_x, screen_y = view.to_screen(footprint.centerx, footprint.bottom)
+        return round(screen_x - self.image.get_width() / 2), round(screen_y - self.image.get_height())
+
+
+class Rubble(Tower):
+    """What is left of a destroyed tower: it blocks its grid cell (and walking) until the player
+    demolishes it, for free. It doesn't shoot, level up or get shot."""
+
+    def __init__(self, sprite, footprint):
+        self.sprite = sprite
+        self.tower_type = sprite.tower_type
+        self.footprint = footprint
+        self.overlay = None
+        self.build_time_left = 0
+        self.level = 1
+        self.kills = 0
+        self.ready_glow = False
+        self.health = 0  # not targetable
+        self.removed = False
+
+    def update(self, dt, enemies, projectiles):
+        pass
+
+    def images(self, view):
+        return [(self.sprite.image, self.sprite.topleft(view, self.footprint))]

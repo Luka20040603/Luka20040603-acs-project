@@ -199,7 +199,7 @@ class EnemyArrow:
             self.image = pygame.transform.scale(self.native, (round(width * size), round(height * size)))
 
     def update(self, dt, enemies, view):
-        targets = [enemy for enemy in enemies if enemy.targetable]
+        targets = [enemy for enemy in enemies if enemy.targetable and enemy.reaches_town]  # not the orcs
         # The one nearest the exit along its route.
         self.target = min(targets, key=lambda enemy: enemy.distance_to_exit(), default=None)
         visible = self.target is not None and not view.is_on_screen(self.target.x, self.target.body_y)

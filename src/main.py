@@ -10,14 +10,18 @@ import random
 
 import pygame
 
-from enemy import EnemySpawner, load_enemy_sheets
-from coin import COIN_DROP_CHANCE, Coin, CoinSprites
+from enemy import EnemySpawner, enrage_level, load_enemy_sheets
+from coin import Coin, CoinSprites, coin_drop_chance
 from food import FOOD_HEAL, FoodSprites
 from marker import MARKER_COVER_FRACTION, EnemyArrow, HiddenOutline, PlayerMarker, covered_fraction, hidden_outline
 from level import LEVELS, TILE_SIZE, LevelView, path_to_map_pixels
-from hud import CoinCounter, HealthBar, TowerBar, TownHealthBar
+from hud import ENRAGE_BLINK_TIME, CoinCounter, EnrageText, HealthBar, TowerBar, TownHealthBar
 from building import BUILDING_TYPES, BuildingSprite, EatPrompt, FloatingFood, reachable_tiles
+from orc import Orc, OrcSpawner
 from player import PLAYER_MAX_HEALTH, Player
+from music import BATTLE_FADE_IN, MusicPlayer
+import sound
+from sound import CoinSound, load_combat_sounds, load_ui_sounds
 from tower import (
     BUILD_TIMER_HEIGHT,
     DEMOLISH_HOVER_OVERLAY,
@@ -26,6 +30,8 @@ from tower import (
     BuildTimer,
     GridOverlay,
     PlacementPreview,
+    Rubble,
+    TowerHealthBar,
     TowerSprite,
     buildable_cells,
     can_place,
@@ -63,10 +69,15 @@ BUTTON_TEXT_COLOR = (230, 230, 230)
 BUTTON_LABELS = ("Singleplayer", "Options", "Cheats", "Exit")
 PAUSE_BUTTON_LABELS = ("Resume", "Options", "Exit")
 GAME_OVER_BUTTON_LABELS = ("Retry", "Exit")
+# Exit on the main menu or the pause menu asks first, so a stray click doesn't quit.
+CONFIRM_QUIT_BUTTON_LABELS = ("Exit to desktop", "Back")  # after Exit on the main menu
+CONFIRM_LEAVE_BUTTON_LABELS = ("Exit to main menu", "Back")  # after Exit on the pause menu
+CONFIRM_EXIT_TITLE = "ARE YOU SURE?"
 # The town: every enemy that reaches the end of the path takes TOWN_DAMAGE of its health; at 0
 # the game is over.
 TOWN_MAX_HEALTH = 100
 TOWN_DAMAGE = 10
+STARTING_COINS = 20  # two ballistas (or a ballista and a windmill or food table) right away
 
 # Options screen rows: (settings key, label shown on screen).
 OPTION_ROWS = (
@@ -81,16 +92,44 @@ CHEAT_ROWS = (
     ("one_shot_kill", "One Shot Kill"),
     ("instant_build", "Instant Build"),
 )
+# Controls screen (from the Options screen): (name, key, description shown when hovering the name).
+CONTROL_ROWS = (
+    ("Move", "W A S D", "Walks the soldier around the map."),
+    ("Zoom out", "Hold Space", "Shows the whole map while held, and the soldier stands still."),
+    ("Build mode", "B", "Opens build mode to place towers and buildings on the grid."),
+    ("Select tower", "1 - 9", "Picks that tower bar slot and opens build mode with it."),
+    ("Place / demolish", "Left click", "Places the selected tower, or in demolish mode removes the tower clicked."),
+    ("Demolish mode", "X", "Opens demolish mode, where towers can be removed for a full refund."),
+    ("Interact", "E", "Eats from a nearby food table or levels up a nearby ready tower."),
+    ("Leave mode", "Right click / Esc", "Leaves build or demolish mode."),
+    ("Pause", "Esc", "Pauses the game."),
+)
+CONTROLS_TITLE = "CONTROLS"
+TOOLTIP_BACKGROUND = (0, 0, 0, 170)  # translucent box behind a control's description
+TOOLTIP_PADDING = 0.3  # box padding, in tooltip font heights
+TOOLTIP_CURSOR_OFFSET = 0.8  # tooltip distance below and right of the cursor, in tooltip font heights
 INFINITE_MONEY_TEXT = "INF"  # shown by the coin counter while Infinite Money is on
 # Every value an option can show; used to size the space between the arrows.
 OPTION_VALUE_SAMPLES = ("Fullscreen", "Windowed", "On", "Off", "100%")
 VOLUME_STEP = 1
 
 FPS_COUNTER_MARGIN = 10
+# Towers' shot sounds overlap, so several towers firing sound like a volley. Towers often fire in
+# the same frame: a shot within TOWER_SHOT_SOUND_GAP (seconds of play) of the last one of its type
+# is delayed to a random TOWER_SHOT_STAGGER after it, so they are heard one after another. At
+# most TOWER_SHOT_MAX_OVERLAP shots of a type start within TOWER_SHOT_OVERLAP_WINDOW; more are
+# dropped, so a big group doesn't pile up. Towers off screen are quieter (sound.distance_volume).
+TOWER_SHOT_SOUND_GAP = 0.05
+TOWER_SHOT_STAGGER = (0.05, 0.12)
+TOWER_SHOT_MAX_OVERLAP = 3
+TOWER_SHOT_OVERLAP_WINDOW = 0.6
+QUIT_SOUND_WAIT = 400  # ms the game waits at most for the Exit to desktop click before closing
 
 MAIN_MENU = "main_menu"
 OPTIONS = "options"
 CHEATS = "cheats"
+CONTROLS = "controls"  # the list of controls, opened from the Options screen
+CONFIRM_EXIT = "confirm_exit"  # "Are you sure?" after Exit on the main menu or the pause menu
 LEVEL = "level"
 PAUSED = "paused"
 PLACING = "placing"  # the game is frozen while the player places a bought tower
@@ -140,14 +179,16 @@ class OptionRow:
         self.row_rect = row_rect
 
 
-def create_options_layout(screen_rect, font, option_rows=OPTION_ROWS):
-    """Return (option rows, back button rect) for the options screen (or, with `option_rows`
-    = CHEAT_ROWS, the cheats screen).
+def create_options_layout(screen_rect, font, option_rows=OPTION_ROWS, buttons=()):
+    """Return (option rows, back button rect, button rects) for the options screen (or, with
+    `option_rows` = CHEAT_ROWS, the cheats screen).
 
     Labels form a left column and the "< value >" controls a right column; the
-    whole block is centered on the screen, with Back centered below it.
+    whole block is centered on the screen. Each of `buttons` (labels; the options screen has
+    Controls) is centred in its own slot below the rows, as {label: rect}, and Back is
+    centred below them.
     """
-    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(option_rows) + 1)
+    top, slot_height, spacing = menu_slot_geometry(screen_rect, len(option_rows) + len(buttons) + 1)
 
     label_width = max(font.size(label)[0] for _, label in option_rows)
     column_gap = slot_height
@@ -176,12 +217,52 @@ def create_options_layout(screen_rect, font, option_rows=OPTION_ROWS):
 
         rows.append(OptionRow(key, label, label_rect, left_arrow, right_arrow, value_center, row_rect))
 
-    back_rect = pygame.Rect((0, 0), font.size("Back"))
-    back_rect.center = (
-        screen_rect.centerx,
-        top + len(option_rows) * (slot_height + spacing) + slot_height // 2,
-    )
-    return rows, back_rect
+    button_rects = {}
+    for index, label in enumerate((*buttons, "Back"), start=len(option_rows)):
+        rect = pygame.Rect((0, 0), font.size(label))
+        rect.center = (screen_rect.centerx, top + index * (slot_height + spacing) + slot_height // 2)
+        button_rects[label] = rect
+    back_rect = button_rects.pop("Back")
+    return rows, back_rect, button_rects
+
+
+class ControlRow:
+    """Screen positions of one control on the Controls screen."""
+
+    def __init__(self, name, key, description, name_rect, colon_center, key_rect):
+        self.name = name
+        self.key = key
+        self.description = description
+        self.name_rect = name_rect  # hovering it shows the description
+        self.colon_center = colon_center
+        self.key_rect = key_rect
+
+
+def create_controls_layout(screen_rect, font, title_font):
+    """Return (title center, control rows, back button rect) for the Controls screen.
+
+    Names are right-aligned to the left of the screen centre, the ":" is at the centre and
+    the keys are left-aligned to its right, so the rows line up. The rows use the smaller
+    `font` so all of them fit on a 4:3 screen; the title and Back use `title_font`.
+    """
+    height = screen_rect.height
+    title_center = (screen_rect.centerx, height // 10)
+    row_height = round(font.get_height() * 1.35)
+    gap = font.size(" ")[0]
+    colon_width = font.size(":")[0]
+    block_height = len(CONTROL_ROWS) * row_height
+    top = height // 2 - block_height // 2
+    rows = []
+    for index, (name, key, description) in enumerate(CONTROL_ROWS):
+        center_y = top + index * row_height + row_height // 2
+        name_rect = pygame.Rect((0, 0), font.size(name))
+        name_rect.midright = (screen_rect.centerx - colon_width // 2 - gap, center_y)
+        key_rect = pygame.Rect((0, 0), font.size(key))
+        key_rect.midleft = (screen_rect.centerx + colon_width // 2 + gap, center_y)
+        rows.append(ControlRow(name, key, description, name_rect, (screen_rect.centerx, center_y), key_rect))
+    back_rect = pygame.Rect((0, 0), title_font.size("Back"))
+    back_rect.center = (screen_rect.centerx, height - height // 10)
+    return title_center, rows, back_rect
 
 
 def option_value_text(key, settings):
@@ -246,14 +327,45 @@ def draw_menu(screen, title_font, button_font, title, buttons):
         blit_text_centered(screen, button_font, label, rect.center)
 
 
-def draw_options(screen, font, rows, back_rect, settings):
-    """Draw the option rows and the Back button."""
+def draw_options(screen, font, rows, back_rect, settings, buttons=None):
+    """Draw the option rows, any extra buttons ({label: rect}) and the Back button."""
     for row in rows:
         blit_text_centered(screen, font, row.label, row.label_rect.center)
         blit_text_centered(screen, font, "<", row.left_arrow.center)
         blit_text_centered(screen, font, option_value_text(row.key, settings), row.value_center)
         blit_text_centered(screen, font, ">", row.right_arrow.center)
+    for label, rect in (buttons or {}).items():
+        blit_text_centered(screen, font, label, rect.center)
     blit_text_centered(screen, font, "Back", back_rect.center)
+
+
+def draw_tooltip(screen, font, text, mouse):
+    """Draw `text` on a translucent box just below and right of the mouse, kept on screen."""
+    text_surface = render_outlined_text(font, text, BUTTON_TEXT_COLOR)
+    padding = round(font.get_height() * TOOLTIP_PADDING)
+    offset = round(font.get_height() * TOOLTIP_CURSOR_OFFSET)
+    box = text_surface.get_rect().inflate(2 * padding, 2 * padding)
+    box.topleft = (mouse[0] + offset, mouse[1] + offset)
+    box.clamp_ip(screen.get_rect())
+    background = pygame.Surface(box.size, pygame.SRCALPHA)
+    background.fill(TOOLTIP_BACKGROUND)
+    screen.blit(background, box)
+    screen.blit(text_surface, text_surface.get_rect(center=box.center))
+
+
+def draw_controls(screen, title_font, font, tooltip_font, layout, mouse):
+    """Draw the Controls screen; hovering a control's name shows its description."""
+    title_center, rows, back_rect = layout
+    blit_text_centered(screen, title_font, CONTROLS_TITLE, title_center)
+    for row in rows:
+        screen.blit(render_outlined_text(font, row.name, BUTTON_TEXT_COLOR), row.name_rect)
+        blit_text_centered(screen, font, ":", row.colon_center)
+        screen.blit(render_outlined_text(font, row.key, BUTTON_TEXT_COLOR), row.key_rect)
+    blit_text_centered(screen, title_font, "Back", back_rect.center)
+    for row in rows:
+        if row.name_rect.collidepoint(mouse):
+            draw_tooltip(screen, tooltip_font, row.description, mouse)
+            break
 
 
 def draw_fps_counter(screen, font, fps, top=FPS_COUNTER_MARGIN):
@@ -279,6 +391,7 @@ class Game:
         self.scene = MAIN_MENU
         # Where the options screen's Back button returns to.
         self.options_return_scene = MAIN_MENU
+        self.confirm_return_scene = MAIN_MENU  # the menu whose Exit opened CONFIRM_EXIT
         # Index into LEVELS of the level being played.
         self.current_level = 0
         self.player = None
@@ -288,10 +401,13 @@ class Game:
         self.spawner = None
         self.towers = []
         self.coins = 0
+        self.play_time = 0.0  # seconds played, for the enemies' enrage level (reset in start_level)
+        self.enrage_level = 0
+        self.enrage_blink = 0.0  # seconds left of the enrage text's blinking
         self.placing_tower = None  # tower type being placed, in the PLACING scene
         # 1 = shown, 0 = faded out: the tower bar, the health bar with the coin counter, and
         # the mode title (see update_hud_fade).
-        self.hud_opacity = {"tower_bar": 1.0, "status": 1.0, "title": 1.0, "town": 1.0}
+        self.hud_opacity = {"tower_bar": 1.0, "status": 1.0, "title": 1.0, "enrage": 1.0}
         self.town_health = TOWN_MAX_HEALTH
         self.grid_overlay = None  # lines around the buildable cells, shown while placing
         self.food_sprites = None
@@ -303,19 +419,36 @@ class Game:
         self.zoom = 0.0
         self.zoom_buffer = None  # the overview drawn off screen, scaled up for in-between zooms
         self.rng = random.Random()
+        self.music = MusicPlayer(self.rng, self.apply_music_volume)  # battle playlist and game over song
+        self.coin_sound = CoinSound(self.rng)  # one of the coin sounds on pickup, never overlapping
+        load_combat_sounds(self.rng)  # sword and bow sounds, played by the player, enemies and arrows
         # Tower images are loaded once; they only need rescaling when the window changes.
         self.tower_sprites = None
         self.running = True
+        self.ui_sounds = load_ui_sounds()
         self.apply_display_mode()
         self.play_menu_music()
 
     def play_menu_music(self):
         """Loop the main menu music at the saved volume (skipped if there is no audio device)."""
+        self.music.stop()  # the battle / game over music no longer picks the next song
         if not pygame.mixer.get_init():
             return
         pygame.mixer.music.load(MAIN_MENU_MUSIC)
         self.apply_music_volume()
         pygame.mixer.music.play(loops=-1)
+
+    def play_ui_sound(self, name):
+        """Play a UI sound: "select" (a menu option pressed) or "cancel" (Back, or Esc going back)."""
+        ui_sound = self.ui_sounds.get(name)  # not `sound`, the module
+        if ui_sound:
+            ui_sound.play()
+
+    def update_music(self):
+        """Pause the song on the pause screen and the menus opened from it (options, controls,
+        the exit question), resume it when play goes on, and let the playlist move on."""
+        self.music.set_paused(self.in_gameplay() and self.scene not in (LEVEL, PLACING, DEMOLISHING, GAME_OVER))
+        self.music.update()
 
     def apply_music_volume(self):
         if pygame.mixer.get_init():
@@ -336,11 +469,18 @@ class Game:
         self.title_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 6)
         self.button_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 16)
         self.fps_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 24)
+        self.tooltip_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 32)
         self.menu_buttons = create_menu_buttons(screen_rect, self.button_font)
         self.pause_buttons = create_menu_buttons(screen_rect, self.button_font, PAUSE_BUTTON_LABELS)
         self.game_over_buttons = create_menu_buttons(screen_rect, self.button_font, GAME_OVER_BUTTON_LABELS)
-        self.option_rows, self.back_rect = create_options_layout(screen_rect, self.button_font)
-        self.cheat_rows, self.cheats_back_rect = create_options_layout(screen_rect, self.button_font, CHEAT_ROWS)
+        self.confirm_title_font = pygame.font.Font(MAIN_MENU_FONT, screen_rect.height // 10)  # smaller than title_font
+        self.confirm_quit_buttons = create_menu_buttons(screen_rect, self.button_font, CONFIRM_QUIT_BUTTON_LABELS)
+        self.confirm_leave_buttons = create_menu_buttons(screen_rect, self.button_font, CONFIRM_LEAVE_BUTTON_LABELS)
+        self.option_rows, self.back_rect, self.option_buttons = create_options_layout(
+            screen_rect, self.button_font, buttons=("Controls",)
+        )
+        self.cheat_rows, self.cheats_back_rect, _ = create_options_layout(screen_rect, self.button_font, CHEAT_ROWS)
+        self.controls_layout = create_controls_layout(screen_rect, self.fps_font, self.button_font)
         self.build_current_level()
         self.pause_overlay = pygame.Surface(screen_rect.size, pygame.SRCALPHA)
         self.pause_overlay.fill(PAUSE_OVERLAY_COLOR)
@@ -376,8 +516,10 @@ class Game:
         hud_scale = self.screen.get_height() / (HUD_REFERENCE_ROWS * TILE_SIZE)
         self.tower_bar = TowerBar(self.screen.get_rect(), MAIN_MENU_FONT, self.tower_sprites, costs, hud_scale)
         self.health_bar = HealthBar(self.screen.get_rect(), hud_scale)
-        self.coin_counter = CoinCounter(self.health_bar, self.fps_font, hud_scale)
-        self.town_health_bar = TownHealthBar(self.screen.get_rect(), hud_scale)
+        # The town's bar under the soldier's, and the coins under the town's castle.
+        self.town_health_bar = TownHealthBar(self.health_bar, hud_scale)
+        self.coin_counter = CoinCounter(self.town_health_bar, self.fps_font, hud_scale)
+        self.enrage_text = EnrageText(self.screen.get_rect(), self.fps_font)
 
     def use_view(self, view):
         """Draw the level through `view`, scaling every sprite to it (cached per scale)."""
@@ -392,6 +534,8 @@ class Game:
             sheet.set_scale(scale)
         for sprite in self.tower_sprites.values():
             sprite.set_scale(scale)
+            if hasattr(sprite, "rubble"):  # attack towers: the rubble they leave when destroyed
+                sprite.rubble.set_scale(scale)
         self.food_sprites.set_scale(scale)
         self.coin_sprites.set_scale(scale)
 
@@ -414,9 +558,10 @@ class Game:
         title = self.mode_title()
         return {
             "tower_bar": self.tower_bar.rect,
-            "status": self.health_bar.rect.union(self.coin_counter.rect(coins)),
+            # The soldier's bar, the town's bar under it and the coins fade together.
+            "status": self.health_bar.rect.union(self.town_health_bar.rect).union(self.coin_counter.rect(coins)),
             "title": title[1] if title else None,
-            "town": self.town_health_bar.rect,
+            "enrage": self.enrage_text.rect(self.enrage_level),
         }
 
     def hud_covered(self, name):
@@ -504,14 +649,19 @@ class Game:
         self.enemies = []
         self.projectiles = []
         self.towers = []
-        self.coins = 0
+        self.coins = STARTING_COINS
+        self.play_time = 0.0
+        self.tower_shot_sound_times = {}  # shot sound name -> play_times its recent shots start at
+        self.pending_tower_shots = []  # (play_time, name, position) of staggered shots still to play
+        self.enrage_level = 0
+        self.enrage_blink = 0.0
         self.placing_tower = None
         self.dropped_coins = []
         paths = [path_to_map_pixels(path) for path in LEVELS[index]["paths"]]
         self.spawner = EnemySpawner(self.enemy_sheets, paths)
+        self.orc_spawner = OrcSpawner(self.enemy_sheets["orc"], self.rng)  # raids on food tables and windmills
         self.scene = LEVEL
-        if pygame.mixer.get_init():
-            pygame.mixer.music.stop()
+        self.music.start_battle(BATTLE_FADE_IN)  # a random battle song fading in (also replaces Lost Shrine on Retry)
 
     def change_option(self, key, direction):
         """Step an option left (-1) or right (+1) and save the result."""
@@ -539,6 +689,10 @@ class Game:
             self.handle_options_event(event)
         elif self.scene == CHEATS:
             self.handle_cheats_event(event)
+        elif self.scene == CONTROLS:
+            self.handle_controls_event(event)
+        elif self.scene == CONFIRM_EXIT:
+            self.handle_confirm_exit_event(event)
         elif self.scene == LEVEL:
             self.handle_level_event(event)
         elif self.scene == PAUSED:
@@ -551,15 +705,17 @@ class Game:
             self.handle_game_over_event(event)
 
     def in_gameplay(self):
-        """True while the level is shown: playing, paused, or in options opened from pause."""
+        """True while the level is shown: playing, paused, or in options (or its controls)
+        opened from pause."""
         return self.scene in (LEVEL, PAUSED, PLACING, DEMOLISHING, GAME_OVER) or (
-            self.scene == OPTIONS and self.options_return_scene == PAUSED
-        )
+            self.scene in (OPTIONS, CONTROLS) and self.options_return_scene == PAUSED
+        ) or (self.scene == CONFIRM_EXIT and self.confirm_return_scene == PAUSED)
 
     def handle_main_menu_event(self, event):
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.menu_buttons:
                 if rect.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     if label == "Singleplayer":
                         # Singleplayer starts on a random one of the level layouts.
                         self.start_level(random.randrange(len(LEVELS)))
@@ -569,35 +725,47 @@ class Game:
                     elif label == "Cheats":
                         self.scene = CHEATS
                     elif label == "Exit":
-                        self.running = False
+                        self.confirm_return_scene = MAIN_MENU
+                        self.scene = CONFIRM_EXIT
                     return
 
     def handle_cheats_event(self, event):
         """Either arrow turns a cheat on or off; Back or Esc return to the main menu."""
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.play_ui_sound("cancel")
             self.scene = MAIN_MENU
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.cheats_back_rect.collidepoint(event.pos):
+                self.play_ui_sound("cancel")
                 self.scene = MAIN_MENU
                 return
             for row in self.cheat_rows:
                 if row.left_arrow.collidepoint(event.pos) or row.right_arrow.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     self.cheats[row.key] = not self.cheats[row.key]
                     return
 
     def handle_options_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             # Esc works like the Back button.
+            self.play_ui_sound("cancel")
             self.scene = self.options_return_scene
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.back_rect.collidepoint(event.pos):
+                self.play_ui_sound("cancel")
                 self.scene = self.options_return_scene
+                return
+            if self.option_buttons["Controls"].collidepoint(event.pos):
+                self.play_ui_sound("select")
+                self.scene = CONTROLS
                 return
             for row in self.option_rows:
                 if row.left_arrow.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     self.change_option(row.key, -1)
                     return
                 if row.right_arrow.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     self.change_option(row.key, 1)
                     return
         elif event.type == pygame.MOUSEWHEEL:
@@ -605,6 +773,16 @@ class Game:
             for row in self.option_rows:
                 if row.key == "music_volume" and row.row_rect.collidepoint(mouse_pos):
                     self.change_option(row.key, event.y)
+
+    def handle_controls_event(self, event):
+        """Back or Esc return to the Options screen."""
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.play_ui_sound("cancel")
+            self.scene = OPTIONS
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.controls_layout[2].collidepoint(event.pos):
+                self.play_ui_sound("cancel")
+                self.scene = OPTIONS
 
     def handle_level_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -619,9 +797,11 @@ class Game:
                 pass
             elif target.ready_to_level:
                 target.level_up()
+                sound.play_combat_sound("level_up")
             else:
                 self.player.heal(FOOD_HEAL)
                 target.eat()
+                sound.play_combat_sound("eat")
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             name = self.tower_bar.slot_at(event.pos)
             if self.can_afford(name):
@@ -757,23 +937,50 @@ class Game:
             # Clicks wait until the zoom-out has finished, as when placing.
             tower = self.tower_under_mouse()
             if tower:
+                # Rubble costs 0, so clearing it is free.
                 self.towers.remove(tower)
+                tower.removed = True  # arrows still flying at it vanish
                 self.coins += tower.tower_type["cost"]
 
     def handle_pause_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.play_ui_sound("cancel")  # Esc goes back to the game
             self.scene = LEVEL
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.pause_buttons:
                 if rect.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     if label == "Resume":
                         self.scene = LEVEL
                     elif label == "Options":
                         self.options_return_scene = PAUSED
                         self.scene = OPTIONS
                     elif label == "Exit":
+                        self.confirm_return_scene = PAUSED
+                        self.scene = CONFIRM_EXIT
+                    return
+
+    def confirm_exit_buttons(self):
+        """Exit to desktop / Back after the main menu's Exit, Exit to main menu / Back after the pause menu's."""
+        return self.confirm_leave_buttons if self.confirm_return_scene == PAUSED else self.confirm_quit_buttons
+
+    def handle_confirm_exit_event(self, event):
+        """Exit to desktop quits, Exit to main menu leaves the level; Back or Esc return to the menu
+        it came from."""
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.play_ui_sound("cancel")
+            self.scene = self.confirm_return_scene
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for label, rect in self.confirm_exit_buttons():
+                if rect.collidepoint(event.pos):
+                    self.play_ui_sound("cancel" if label == "Back" else "select")
+                    if label == "Back":
+                        self.scene = self.confirm_return_scene
+                    elif label == "Exit to main menu":
                         self.scene = MAIN_MENU
                         self.play_menu_music()
+                    elif label == "Exit to desktop":
+                        self.running = False
                     return
 
     def handle_game_over_event(self, event):
@@ -781,6 +988,7 @@ class Game:
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for label, rect in self.game_over_buttons:
                 if rect.collidepoint(event.pos):
+                    self.play_ui_sound("select")
                     if label == "Retry":
                         self.start_level(self.current_level)
                     elif label == "Exit":
@@ -821,7 +1029,8 @@ class Game:
         timers = [BuildTimer(tower, font) for tower in self.towers if tower.countdown() is not None]
         # Floating food and the E key are drawn in front of every sprite (canopies, the soldier).
         foods = [FloatingFood(tower) for tower in self.towers if getattr(tower, "food", None)]
-        overlays = [*self.projectiles, *self.hidden_tower_outlines(), *timers, *foods, *signs, *prompts, *badges, self.player_marker]
+        health_bars = [TowerHealthBar(tower) for tower in self.towers if tower.damaged]
+        overlays = [*self.projectiles, *self.hidden_tower_outlines(), *health_bars, *timers, *foods, *signs, *prompts, *badges, self.player_marker]
         self.level_view.draw(target, actors, overlays, ground_overlays)
 
     def draw_level_background(self, dimmed):
@@ -846,14 +1055,18 @@ class Game:
 
         def draw_status(surface):
             self.health_bar.draw(surface, self.player.health, PLAYER_MAX_HEALTH)
+            self.town_health_bar.draw(surface, self.town_health, TOWN_MAX_HEALTH)
             self.coin_counter.draw(surface, INFINITE_MONEY_TEXT if infinite else self.coins)
 
         self.draw_faded(opacity["status"], rects["status"], draw_status)
-        self.draw_faded(opacity["town"], rects["town"],
-                        lambda surface: self.town_health_bar.draw(surface, self.town_health, TOWN_MAX_HEALTH))
         title = self.mode_title()
         if title:
             self.draw_faded(opacity["title"], title[1], lambda surface: surface.blit(*title))
+        if rects["enrage"]:
+            self.draw_faded(
+                opacity["enrage"], rects["enrage"],
+                lambda surface: self.enrage_text.draw(surface, self.enrage_level, self.enrage_blink),
+            )
         if dimmed:
             self.screen.blit(self.pause_overlay, (0, 0))
 
@@ -870,25 +1083,42 @@ class Game:
             draw_menu(self.screen, self.title_font, self.button_font, "PAUSED", self.pause_buttons)
         elif self.scene == GAME_OVER:
             draw_menu(self.screen, self.title_font, self.button_font, "GAME OVER", self.game_over_buttons)
+        elif self.scene == CONFIRM_EXIT:
+            draw_menu(
+                self.screen, self.confirm_title_font, self.button_font, CONFIRM_EXIT_TITLE, self.confirm_exit_buttons()
+            )
         elif self.scene == OPTIONS:
-            draw_options(self.screen, self.button_font, self.option_rows, self.back_rect, self.settings)
+            draw_options(
+                self.screen, self.button_font, self.option_rows, self.back_rect, self.settings, self.option_buttons
+            )
+        elif self.scene == CONTROLS:
+            draw_controls(
+                self.screen, self.button_font, self.fps_font, self.tooltip_font,
+                self.controls_layout, pygame.mouse.get_pos(),
+            )
         elif self.scene == CHEATS:
             draw_options(self.screen, self.button_font, self.cheat_rows, self.cheats_back_rect, self.cheats)
 
         if self.settings["show_fps"]:
-            # In a level the counter goes under the town's health bar.
-            top = self.town_health_bar.rect.bottom + FPS_COUNTER_MARGIN if self.in_gameplay() else FPS_COUNTER_MARGIN
-            draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps(), top)
+            draw_fps_counter(self.screen, self.fps_font, self.clock.get_fps())
 
     def update_level(self, dt):
+        sound.set_listener(self.level_view)  # positioned sounds are quieter off this view's screen
         self.update_zoom(dt)
-        self.spawner.update(dt, self.enemies)
+        # The enrage clock only runs while playing (pausing, build and demolish mode freeze it).
+        self.play_time += dt
+        self.enrage_blink = max(0.0, self.enrage_blink - dt)
+        level = enrage_level(self.play_time)
+        if level > self.enrage_level:
+            self.enrage_level = level
+            self.enrage_blink = ENRAGE_BLINK_TIME
+        self.spawner.update(dt, self.enemies, self.enrage_level)
         for enemy in self.enemies:
             enemy.one_shot = self.cheats["one_shot_kill"]
         self.player.update(
             dt,
             pygame.key.get_pressed(),
-            self.level_view.colliders + [tower.footprint for tower in self.towers],
+            self.level_view.colliders + [rect for tower in self.towers for rect in tower.colliders()],
             self.level_view.map_rect,
             self.enemies,
             self.projectiles,
@@ -896,19 +1126,41 @@ class Game:
         )
         for tower in self.towers:
             tower.update(dt, self.enemies, self.projectiles)
+            if tower.shot_fired:
+                self.play_tower_shot_sound(tower.tower_type["shot_sound"], (tower.x, tower.y))
             if getattr(tower, "coins_ready", 0):
                 self.drop_windmill_coins(tower)
+        self.play_pending_tower_shots()
         for projectile in self.projectiles:
             projectile.update(dt)
+        # Orcs find their way around decor, the pond, towers and buildings.
+        orc_blockers = self.level_view.colliders + [tower.footprint for tower in self.towers]
+        self.orc_spawner.update(dt, self.enemies, self.towers, self.level_view.map_rect, orc_blockers)
         for enemy in self.enemies:
-            enemy.update(dt, self.player)
+            if isinstance(enemy, Orc):
+                enemy.update(dt, self.player, self.towers, self.projectiles, self.level_view.map_rect, orc_blockers)
+            else:
+                enemy.update(dt, self.player, self.towers, self.projectiles)
+        # A tower the bow demons have shot down turns into rubble in the same grid cell.
+        for index, tower in enumerate(self.towers):
+            if tower.tower_type in TOWER_TYPES.values() and tower.health <= 0:
+                tower.removed = True
+                self.towers[index] = Rubble(tower.sprite.rubble, tower.footprint)
+                sound.play_combat_sound("tower_destroy", (tower.x, tower.y))
+        # A food table or windmill the orcs have hacked down disappears.
+        for tower in self.towers:
+            if tower.tower_type in BUILDING_TYPES.values() and tower.health <= 0:
+                tower.removed = True
+                sound.play_combat_sound("tower_destroy", (tower.x, tower.y))
+        self.towers = [tower for tower in self.towers if not tower.removed]
         self.projectiles = [projectile for projectile in self.projectiles if not projectile.removed]
         for enemy in self.enemies:
-            if enemy.died and self.rng.random() < COIN_DROP_CHANCE:
+            if enemy.died and self.rng.random() < coin_drop_chance(self.enrage_level):
                 self.dropped_coins.append(Coin(self.coin_sprites, (enemy.x, enemy.y), self.level_view, self.rng))
         for enemy in self.enemies:
-            # An enemy removed without dying walked off the end of the path into the town.
-            if enemy.removed and not enemy.died:
+            # A road enemy removed without dying walked off the end of the path into the town
+            # (an orc leaving the map doesn't).
+            if enemy.removed and not enemy.died and enemy.reaches_town:
                 self.town_health = max(0, self.town_health - TOWN_DAMAGE)
         self.enemies = [enemy for enemy in self.enemies if not enemy.removed]
 
@@ -918,6 +1170,7 @@ class Game:
             if coin.can_be_picked_up and not coin.removed and not self.player.dead and coin.rect.colliderect(feet):
                 self.coins += 1
                 coin.removed = True
+                self.coin_sound.play()  # silent while a coin sound is still playing
         self.dropped_coins = [coin for coin in self.dropped_coins if not coin.removed]
 
         # The close camera keeps following while zoomed out, so zooming back in ends on him.
@@ -930,6 +1183,31 @@ class Game:
         # once when the town has no health left.
         if self.player.death_finished or self.town_health <= 0:
             self.scene = GAME_OVER
+            self.music.game_over()  # the battle song fades out, then Lost Shrine fades in
+
+    def play_tower_shot_sound(self, name, position):
+        """Play a tower type's shot (quieter off screen), staggered after one of its type that
+        started just before, and dropped if TOWER_SHOT_MAX_OVERLAP already started in the window."""
+        starts = [start for start in self.tower_shot_sound_times.get(name, ())
+                  if start > self.play_time - TOWER_SHOT_OVERLAP_WINDOW]
+        if len(starts) >= TOWER_SHOT_MAX_OVERLAP:
+            return
+        start = self.play_time
+        if starts and start - max(starts) < TOWER_SHOT_SOUND_GAP:
+            start = max(starts) + self.rng.uniform(*TOWER_SHOT_STAGGER)
+        starts.append(start)
+        self.tower_shot_sound_times[name] = starts
+        if start <= self.play_time:
+            sound.play_combat_sound(name, position)
+        else:
+            self.pending_tower_shots.append((start, name, position))
+
+    def play_pending_tower_shots(self):
+        """Play the staggered tower shots whose time has come."""
+        due = [shot for shot in self.pending_tower_shots if shot[0] <= self.play_time]
+        self.pending_tower_shots = [shot for shot in self.pending_tower_shots if shot[0] > self.play_time]
+        for _, name, position in due:
+            sound.play_combat_sound(name, position)
 
     def drop_windmill_coins(self, windmill):
         """Each coin a windmill has ready hops out to a free spot around it that the soldier
@@ -989,10 +1267,15 @@ class Game:
                 for layer in self.layers:
                     layer.update(dt)
 
+            self.update_music()
             self.draw()
             pygame.display.flip()
             dt = self.clock.tick(FPS) / 1000
 
+        # Let the Exit to desktop click finish (its audible part) before the window closes.
+        quit_time = pygame.time.get_ticks()
+        while pygame.mixer.get_init() and pygame.mixer.get_busy() and pygame.time.get_ticks() - quit_time < QUIT_SOUND_WAIT:
+            pygame.time.wait(10)
         pygame.quit()
 
 

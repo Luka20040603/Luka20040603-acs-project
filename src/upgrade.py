@@ -57,6 +57,7 @@ BADGE_COLORS = {
     "numeral_shadow": (62, 44, 38),
 }
 BADGE_GAP = 3  # map pixels between the top of the tower and the badge
+BADGE_LABEL_GAP = 3  # extra map pixels above a countdown or a health bar, so the badge doesn't crowd it
 
 
 def outlined(pixels_image):
@@ -148,13 +149,17 @@ def images_top(tower, view):
 
 def sign_base(tower, view):
     """Screen y above which the LEVEL UP sign and the level badge go: the top of the tower's images, of a food
-    table's floating food, and of a countdown shown above it (see BuildTimer)."""
-    from tower import BUILD_TIMER_HEIGHT  # tower imports this module
+    table's floating food, of a damaged tower's health bar, and of a countdown shown above it
+    (see BuildTimer)."""
+    from tower import BUILD_TIMER_VISIBLE_HEIGHT, countdown_bottom, health_bar_space  # tower imports this module
     top = images_top(tower, view)
     if getattr(tower, "food", None):
         top = min(top, tower.food_screen_rect(view).top)
+    if tower.damaged:
+        top -= health_bar_space(view)
     if tower.countdown() is not None:
-        top -= round((BUILD_TIMER_HEIGHT + 1) * view.scale)
+        # From the countdown's digits (where BuildTimer puts it), like a health bar.
+        top = min(top, countdown_bottom(tower, view) - round(BUILD_TIMER_VISIBLE_HEIGHT * view.scale))
     return top
 
 
@@ -232,6 +237,9 @@ class LevelBadge:
 
     def draw(self, screen, view):
         image = scaled_badge(self.tower.level, view.scale)
-        bottom = sign_base(self.tower, view) - round(BADGE_GAP * view.scale)
+        gap = BADGE_GAP
+        if self.tower.countdown() is not None or self.tower.damaged:
+            gap += BADGE_LABEL_GAP
+        bottom = sign_base(self.tower, view) - round(gap * view.scale)
         centre_x = view.to_screen(self.tower.footprint.centerx, 0)[0]
         screen.blit(image, image.get_rect(midbottom=(round(centre_x), round(bottom))))

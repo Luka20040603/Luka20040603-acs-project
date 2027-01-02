@@ -1,5 +1,5 @@
-"""In-level HUD: the health bar and coin counter (top left), the town's health bar (top right)
-and the tower bar (bottom)."""
+"""In-level HUD: the health bar, the town's health bar and the coin counter (top left), the tower
+bar (bottom) and the enemies' enrage level (bottom left)."""
 
 import math
 import os
@@ -22,6 +22,7 @@ HEALTH_FILL_WIDTH = 45
 HEART_FILE = "Heart_Red.png"  # 4 frames of 16 x 16: full, 3/4, 1/2 and 1/4 heart
 HEART_FRAMES = 4
 HEART_AREA = (1, 0, 15, 15)  # where the heart is in the health bar frame (x, y, width, height)
+ICON_LEFT = 1  # x of the heart's (and the town bar castle's) left outline in the frame; the coin lines up with it
 
 
 class HealthBar:
@@ -62,36 +63,29 @@ class HealthBar:
             screen.blit(self.hearts[heart], self.position)
 
 
-# The town's health bar (top right): Town_Health.png is the soldier's bar frame with a castle in
-# place of the heart (made with the PixelLab workbench: two towers with red cone roofs and gold
-# finials, a crenellated gatehouse with an arched gate, on a gold base), 64 x 20: the castle is
-# taller than the heart, so the bar sits TOWN_BAR_TOP pixels lower than in Health_01.png.
+# The town's health bar, under the soldier's, laid out exactly like his (64 x 16): a 13 x 13
+# castle drawn pixel by pixel in his heart's box (two towers with red cone roofs, gold finials and
+# lit windows, a keep with a red pennant and a portcullis gate, on a gold base) and his bar's shape
+# recoloured from gold to stone. Town_Health_Fill.png is the gold fill (a light top row and faint
+# notches every 10 health), cut like his from HEALTH_FILL_LEFT.
 TOWN_FRAME_FILE = "Town_Health.png"
-TOWN_BAR_TOP = 4
-# The red fill's two tones and the gold that replaces them.
-TOWN_FILL_COLORS = {(255, 59, 25): (255, 210, 70), (153, 23, 0): (196, 128, 16)}
+TOWN_FILL_FILE = "Town_Health_Fill.png"
+TOWN_BAR_GAP = 1  # HUD pixels between the soldier's bar and the town's
 
 
 class TownHealthBar(HealthBar):
-    """The town's health in the top-right corner: the bar empties as enemies reach the end of
-    the path; a castle stands where the soldier's bar has its heart."""
+    """The town's health under the soldier's bar: it empties as enemies reach the end of the
+    path; a castle stands where the soldier's bar has its heart."""
 
-    def __init__(self, screen_rect, scale):
-        super().__init__(screen_rect, scale)
+    def __init__(self, health_bar, scale):
+        self.scale = scale
         frame = pygame.image.load(os.path.join(HEALTH_BAR_DIR, TOWN_FRAME_FILE)).convert_alpha()
         self.native_size = frame.get_size()
         self.frame = self.scaled(frame)
-        # The gold fill, moved down with the bar onto a canvas the frame's size.
-        red = self.fill
-        self.fill = pygame.Surface(self.native_size, pygame.SRCALPHA)
-        self.fill.blit(red, (0, TOWN_BAR_TOP))
-        pixels = pygame.PixelArray(self.fill)
-        for red_color, gold in TOWN_FILL_COLORS.items():
-            pixels.replace(red_color, gold)
-        del pixels
-        margin = round(screen_rect.height * HUD_MARGIN_RATIO)
-        self.rect = self.frame.get_rect(topright=(screen_rect.right - margin, margin))
-        self.position = self.rect.topleft
+        self.fill = pygame.image.load(os.path.join(HEALTH_BAR_DIR, TOWN_FILL_FILE)).convert_alpha()
+        self.position = (health_bar.position[0], health_bar.rect.bottom + round(TOWN_BAR_GAP * scale))
+        self.rect = self.frame.get_rect(topleft=self.position)
+        self.cached_fill = (None, None)
 
     def draw(self, screen, health, max_health):
         fraction = max(0.0, min(1.0, health / max_health))
@@ -149,17 +143,18 @@ def scale_by(image, scale):
 
 
 class CoinCounter:
-    """A pixel-art coin (centred under the health bar's heart) and the number of coins."""
+    """A pixel-art coin under the bar's heart (or the town bar's castle), its left edge lined up with the
+    icons', and the number of coins."""
 
     def __init__(self, health_bar, font, scale):
         self.font = font
         self.coin = scale_by(build_coin_image(), scale)
         self.gap = round(COIN_GAP * scale)
-        # Centred under the heart of the health bar.
+        # Under the bar's icon, left-aligned with it (and so with the soldier's heart above).
         x, y = health_bar.position
         heart_x, heart_y, heart_width, heart_height = HEART_AREA
         self.coin_rect = self.coin.get_rect(
-            midtop=(round(x + (heart_x + heart_width / 2) * scale), round(y + (heart_y + heart_height) * scale) + self.gap)
+            topleft=(round(x + ICON_LEFT * scale), round(y + (heart_y + heart_height) * scale) + self.gap)
         )
 
     def number_rect(self, coins):
@@ -175,6 +170,44 @@ class CoinCounter:
         screen.blit(self.coin, self.coin_rect)
         number, rect = self.number_rect(coins)
         screen.blit(number, rect)
+
+
+ENRAGE_TEXT = ("ENEMIES ENRAGED", "LEVEL {}")  # two lines, so it stays clear of the tower bar on 4:3 screens
+ENRAGE_TEXT_COLOR = (255, 96, 48)
+ENRAGE_BLINK_TIME = 3.0  # seconds the text blinks after the enrage level rises
+ENRAGE_BLINK_PERIOD = 0.25  # seconds shown, then hidden, while blinking
+
+
+class EnrageText:
+    """The enemies' enrage level in the bottom-left corner, from level 1 on (see enemy.enrage_level)."""
+
+    def __init__(self, screen_rect, font):
+        self.font = font
+        margin = round(screen_rect.height * HUD_MARGIN_RATIO)
+        self.bottomleft = (margin, screen_rect.height - margin)
+
+    def lines(self, level):
+        """The two rendered lines and where they go (11 strings at most, so the text cache stays small)."""
+        top_text = render_outlined_text(self.font, ENRAGE_TEXT[0], ENRAGE_TEXT_COLOR)
+        bottom_text = render_outlined_text(self.font, ENRAGE_TEXT[1].format(level), ENRAGE_TEXT_COLOR)
+        bottom_rect = bottom_text.get_rect(bottomleft=self.bottomleft)
+        top_rect = top_text.get_rect(bottomleft=(self.bottomleft[0], bottom_rect.top))
+        return [(top_text, top_rect), (bottom_text, bottom_rect)]
+
+    def rect(self, level):
+        if level <= 0:
+            return None
+        (_, top), (_, bottom) = self.lines(level)
+        return top.union(bottom)
+
+    def draw(self, screen, level, blink_left):
+        """Drawn from level 1; while `blink_left` (seconds) is above 0 it is shown and hidden in turn."""
+        if level <= 0:
+            return
+        if blink_left > 0 and int(blink_left / ENRAGE_BLINK_PERIOD) % 2:
+            return
+        for text, rect in self.lines(level):
+            screen.blit(text, rect)
 
 
 class TowerBar:
