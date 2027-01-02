@@ -9,3 +9,6 @@ venv/
 
 # Player settings saved by the game
 settings.json
+
+# The user's art reference images: kept locally, never pushed
+Inspiration/

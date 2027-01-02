@@ -12,7 +12,7 @@ Bastion is a tower defense game in Python 3.10 + Pygame 2.5.2, built as a graded
 - Never commit or push without first showing the files and the commit message and getting confirmation. Do not add a `Co-Authored-By` trailer to commit messages.
 - The commit history is graded: real, descriptive commit messages.
 - `README.md` must keep: what the project is, numbered checkable goals, the agentic stack (every tool and pinned model tag), and install/run/demo steps. Keep its "Repository layout" section in sync with the folders.
-- Code goes in `src/`, game assets in `assets/`, notes and screenshots in `docs/`, the user's art reference images in `Inspiration/`.
+- Code goes in `src/`, game assets in `assets/`, notes and screenshots in `docs/`, the user's art reference images in `Inspiration/` (git-ignored: it stays local and is never committed or pushed).
 
 ## Commands
 

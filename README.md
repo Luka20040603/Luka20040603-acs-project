@@ -53,7 +53,6 @@ Bastion/
 ├── src/              # game source code
 ├── assets/           # game assets (images, sounds, fonts)
 ├── docs/             # project instructions, screenshots, notes
-├── Inspiration/      # reference images for how new art should look (not used by the game)
 ├── requirements.txt  # pinned Python dependencies
 └── README.md
 ```
